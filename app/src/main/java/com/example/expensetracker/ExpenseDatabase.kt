@@ -17,6 +17,7 @@ class ExpenseDatabase(context: Context) :
         createGroupsTable(db)
         createMembersTable(db)
         createExpensesTable(db)
+        createPersonalGroupIndex(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -47,11 +48,25 @@ class ExpenseDatabase(context: Context) :
                 db.update(TABLE_EXPENSES, values, "$COLUMN_GROUP_ID = ?", arrayOf(groupId.toString()))
             }
         }
-        if (oldVersion < 4) {
+        if (oldVersion >= 3 && oldVersion < 4) {
             db.execSQL(
                 "ALTER TABLE $TABLE_MEMBERS ADD COLUMN $COLUMN_MEMBER_ACTIVE INTEGER NOT NULL DEFAULT 1"
             )
         }
+        if (oldVersion >= 3 && oldVersion < 5) {
+            db.execSQL("ALTER TABLE $TABLE_MEMBERS ADD COLUMN $COLUMN_MEMBER_EMAIL TEXT")
+        }
+        if (oldVersion >= 2 && oldVersion < 6) {
+            db.execSQL("ALTER TABLE $TABLE_GROUPS ADD COLUMN $COLUMN_GROUP_OWNER_UID TEXT")
+            db.execSQL("ALTER TABLE $TABLE_GROUPS ADD COLUMN $COLUMN_GROUP_IS_PERSONAL INTEGER NOT NULL DEFAULT 0")
+            createPersonalGroupIndex(db)
+        }
+    }
+
+    private fun createPersonalGroupIndex(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS $INDEX_PERSONAL_GROUP_OWNER ON $TABLE_GROUPS($COLUMN_GROUP_OWNER_UID) WHERE $COLUMN_GROUP_IS_PERSONAL = 1"
+        )
     }
 
     private fun createGroupsTable(db: SQLiteDatabase) {
@@ -60,7 +75,9 @@ class ExpenseDatabase(context: Context) :
             CREATE TABLE $TABLE_GROUPS (
                 $COLUMN_ID INTEGER PRIMARY KEY AUTOINCREMENT,
                 $COLUMN_GROUP_NAME TEXT NOT NULL,
-                $COLUMN_GROUP_CREATED_AT INTEGER NOT NULL
+                $COLUMN_GROUP_CREATED_AT INTEGER NOT NULL,
+                $COLUMN_GROUP_OWNER_UID TEXT,
+                $COLUMN_GROUP_IS_PERSONAL INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -73,6 +90,7 @@ class ExpenseDatabase(context: Context) :
                 $COLUMN_ID INTEGER PRIMARY KEY AUTOINCREMENT,
                 $COLUMN_GROUP_ID INTEGER NOT NULL,
                 $COLUMN_MEMBER_NAME TEXT NOT NULL,
+                $COLUMN_MEMBER_EMAIL TEXT,
                 $COLUMN_MEMBER_ACTIVE INTEGER NOT NULL DEFAULT 1,
                 UNIQUE ($COLUMN_GROUP_ID, $COLUMN_MEMBER_NAME COLLATE NOCASE),
                 FOREIGN KEY ($COLUMN_GROUP_ID) REFERENCES $TABLE_GROUPS($COLUMN_ID) ON DELETE CASCADE
@@ -99,13 +117,15 @@ class ExpenseDatabase(context: Context) :
         )
     }
 
-    fun createGroup(name: String): Long {
+    fun createGroup(name: String, ownerUid: String): Long {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val values = ContentValues().apply {
                 put(COLUMN_GROUP_NAME, name.trim())
                 put(COLUMN_GROUP_CREATED_AT, System.currentTimeMillis())
+                put(COLUMN_GROUP_OWNER_UID, ownerUid)
+                put(COLUMN_GROUP_IS_PERSONAL, 0)
             }
             val groupId = db.insertOrThrow(TABLE_GROUPS, null, values)
             insertMember(db, groupId, "You")
@@ -116,30 +136,96 @@ class ExpenseDatabase(context: Context) :
         }
     }
 
-    fun addMember(groupId: Long, name: String): Boolean =
+    fun ensurePersonalGroup(ownerUid: String): Long {
+        val db = writableDatabase
+        db.beginTransaction()
         try {
-            insertMember(writableDatabase, groupId, name.trim())
-            true
+            db.query(
+                TABLE_GROUPS,
+                arrayOf(COLUMN_ID),
+                "$COLUMN_GROUP_OWNER_UID = ? AND $COLUMN_GROUP_IS_PERSONAL = 1",
+                arrayOf(ownerUid),
+                null,
+                null,
+                null,
+                "1"
+            ).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    db.setTransactionSuccessful()
+                    return cursor.getLong(0)
+                }
+            }
+
+            val values = ContentValues().apply {
+                put(COLUMN_GROUP_NAME, "Personal")
+                put(COLUMN_GROUP_CREATED_AT, System.currentTimeMillis())
+                put(COLUMN_GROUP_OWNER_UID, ownerUid)
+                put(COLUMN_GROUP_IS_PERSONAL, 1)
+            }
+            val groupId = db.insertOrThrow(TABLE_GROUPS, null, values)
+            insertMember(db, groupId, "You")
+            db.setTransactionSuccessful()
+            return groupId
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun isPersonalGroup(db: SQLiteDatabase, groupId: Long): Boolean =
+        db.query(
+            TABLE_GROUPS,
+            arrayOf(COLUMN_GROUP_IS_PERSONAL),
+            "$COLUMN_ID = ?",
+            arrayOf(groupId.toString()),
+            null,
+            null,
+            null
+        ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) == 1 }
+
+    fun hasMemberEmail(groupId: Long, email: String): Boolean =
+        readableDatabase.query(
+            TABLE_MEMBERS,
+            arrayOf(COLUMN_ID),
+            "$COLUMN_GROUP_ID = ? AND $COLUMN_MEMBER_EMAIL = ? COLLATE NOCASE",
+            arrayOf(groupId.toString(), email.trim()),
+            null,
+            null,
+            null,
+            "1"
+        ).use { it.moveToFirst() }
+
+    fun addMember(groupId: Long, email: String, fullName: String): Boolean =
+        try {
+            val db = writableDatabase
+            if (isPersonalGroup(db, groupId)) false else {
+                insertMember(db, groupId, fullName.trim(), email.trim())
+                true
+            }
         } catch (_: SQLiteConstraintException) {
             false
         }
 
     fun renameMember(groupId: Long, memberId: Long, newName: String): Boolean =
         try {
-            val values = ContentValues().apply { put(COLUMN_MEMBER_NAME, newName.trim()) }
-            writableDatabase.update(
-                TABLE_MEMBERS,
-                values,
-                "$COLUMN_ID = ? AND $COLUMN_GROUP_ID = ? AND $COLUMN_MEMBER_ACTIVE = 1",
-                arrayOf(memberId.toString(), groupId.toString())
-            ) > 0
+            val db = writableDatabase
+            if (isPersonalGroup(db, groupId)) false else {
+                val values = ContentValues().apply { put(COLUMN_MEMBER_NAME, newName.trim()) }
+                db.update(
+                    TABLE_MEMBERS,
+                    values,
+                    "$COLUMN_ID = ? AND $COLUMN_GROUP_ID = ? AND $COLUMN_MEMBER_ACTIVE = 1",
+                    arrayOf(memberId.toString(), groupId.toString())
+                ) > 0
+            }
         } catch (_: SQLiteConstraintException) {
             false
         }
 
     fun restoreMember(groupId: Long, memberId: Long): Boolean {
+        val db = writableDatabase
+        if (isPersonalGroup(db, groupId)) return false
         val values = ContentValues().apply { put(COLUMN_MEMBER_ACTIVE, 1) }
-        return writableDatabase.update(
+        return db.update(
             TABLE_MEMBERS,
             values,
             "$COLUMN_ID = ? AND $COLUMN_GROUP_ID = ? AND $COLUMN_MEMBER_ACTIVE = 0",
@@ -149,6 +235,7 @@ class ExpenseDatabase(context: Context) :
 
     fun deleteMember(groupId: Long, memberId: Long): Boolean {
         val db = writableDatabase
+        if (isPersonalGroup(db, groupId)) return false
         val activeCount = db.rawQuery(
             "SELECT COUNT(*) FROM $TABLE_MEMBERS WHERE $COLUMN_GROUP_ID = ? AND $COLUMN_MEMBER_ACTIVE = 1",
             arrayOf(groupId.toString())
@@ -167,11 +254,53 @@ class ExpenseDatabase(context: Context) :
         ) > 0
     }
 
-    private fun insertMember(db: SQLiteDatabase, groupId: Long, name: String): Long {
+    fun deleteMemberPermanently(groupId: Long, memberId: Long): Boolean {
+        val db = writableDatabase
+        if (isPersonalGroup(db, groupId)) return false
 
+        val memberIsActive = db.query(
+            TABLE_MEMBERS,
+            arrayOf(COLUMN_MEMBER_ACTIVE),
+            "$COLUMN_ID = ? AND $COLUMN_GROUP_ID = ?",
+            arrayOf(memberId.toString(), groupId.toString()),
+            null,
+            null,
+            null
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return false
+            cursor.getInt(0) == 1
+        }
+
+        if (memberIsActive) {
+            val activeCount = db.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_MEMBERS WHERE $COLUMN_GROUP_ID = ? AND $COLUMN_MEMBER_ACTIVE = 1",
+                arrayOf(groupId.toString())
+            ).use { cursor ->
+                cursor.moveToFirst()
+                cursor.getInt(0)
+            }
+            if (activeCount <= 1) return false
+        }
+
+        return db.delete(
+            TABLE_MEMBERS,
+            "$COLUMN_ID = ? AND $COLUMN_GROUP_ID = ? AND NOT EXISTS (" +
+                "SELECT 1 FROM $TABLE_EXPENSES WHERE $TABLE_EXPENSES.$COLUMN_GROUP_ID = ? " +
+                "AND $TABLE_EXPENSES.$COLUMN_PAID_BY_MEMBER_ID = $TABLE_MEMBERS.$COLUMN_ID)",
+            arrayOf(memberId.toString(), groupId.toString(), groupId.toString())
+        ) > 0
+    }
+
+    private fun insertMember(
+        db: SQLiteDatabase,
+        groupId: Long,
+        name: String,
+        email: String? = null
+    ): Long {
         val values = ContentValues().apply {
             put(COLUMN_GROUP_ID, groupId)
             put(COLUMN_MEMBER_NAME, name.trim())
+            if (email != null) put(COLUMN_MEMBER_EMAIL, email.trim())
         }
         return db.insertOrThrow(TABLE_MEMBERS, null, values)
     }
@@ -179,13 +308,14 @@ class ExpenseDatabase(context: Context) :
     fun getMembers(groupId: Long): List<GroupMember> {
         val members = mutableListOf<GroupMember>()
         val sql = """
-            SELECT m.$COLUMN_ID, m.$COLUMN_GROUP_ID, m.$COLUMN_MEMBER_NAME,
+            SELECT m.$COLUMN_ID, m.$COLUMN_GROUP_ID, m.$COLUMN_MEMBER_NAME, m.$COLUMN_MEMBER_EMAIL,
                    COALESCE(SUM(e.$COLUMN_AMOUNT), 0) AS contribution,
                    m.$COLUMN_MEMBER_ACTIVE
             FROM $TABLE_MEMBERS m
             LEFT JOIN $TABLE_EXPENSES e ON e.$COLUMN_PAID_BY_MEMBER_ID = m.$COLUMN_ID
             WHERE m.$COLUMN_GROUP_ID = ?
-            GROUP BY m.$COLUMN_ID, m.$COLUMN_GROUP_ID, m.$COLUMN_MEMBER_NAME, m.$COLUMN_MEMBER_ACTIVE
+            GROUP BY m.$COLUMN_ID, m.$COLUMN_GROUP_ID, m.$COLUMN_MEMBER_NAME,
+                     m.$COLUMN_MEMBER_EMAIL, m.$COLUMN_MEMBER_ACTIVE
             ORDER BY m.$COLUMN_ID ASC
         """.trimIndent()
         readableDatabase.rawQuery(sql, arrayOf(groupId.toString())).use { cursor ->
@@ -194,8 +324,9 @@ class ExpenseDatabase(context: Context) :
                     id = cursor.getLong(0),
                     groupId = cursor.getLong(1),
                     name = cursor.getString(2),
-                    contribution = cursor.getDouble(3),
-                    isActive = cursor.getInt(4) == 1
+                    email = cursor.getString(3),
+                    contribution = cursor.getDouble(4),
+                    isActive = cursor.getInt(5) == 1
                 )
             }
         }
@@ -222,24 +353,29 @@ class ExpenseDatabase(context: Context) :
         return names
     }
 
-    fun getGroups(monthPrefix: String): List<ExpenseGroup> {
+    fun getGroups(monthPrefix: String, ownerUid: String): List<ExpenseGroup> {
         val groups = mutableListOf<ExpenseGroup>()
         val sql = """
             SELECT g.$COLUMN_ID, g.$COLUMN_GROUP_NAME,
                    COUNT(e.$COLUMN_ID) AS expense_count,
-                   COALESCE(SUM(CASE WHEN e.$COLUMN_DATE LIKE ? THEN e.$COLUMN_AMOUNT ELSE 0 END), 0) AS monthly_total
+                   COALESCE(SUM(CASE WHEN e.$COLUMN_DATE LIKE ? THEN e.$COLUMN_AMOUNT ELSE 0 END), 0) AS monthly_total,
+                   g.$COLUMN_GROUP_IS_PERSONAL, g.$COLUMN_GROUP_OWNER_UID
             FROM $TABLE_GROUPS g
             LEFT JOIN $TABLE_EXPENSES e ON e.$COLUMN_GROUP_ID = g.$COLUMN_ID
-            GROUP BY g.$COLUMN_ID, g.$COLUMN_GROUP_NAME, g.$COLUMN_GROUP_CREATED_AT
-            ORDER BY g.$COLUMN_GROUP_CREATED_AT DESC, g.$COLUMN_ID DESC
+            WHERE g.$COLUMN_GROUP_IS_PERSONAL = 0 OR g.$COLUMN_GROUP_OWNER_UID = ?
+            GROUP BY g.$COLUMN_ID, g.$COLUMN_GROUP_NAME, g.$COLUMN_GROUP_CREATED_AT,
+                     g.$COLUMN_GROUP_IS_PERSONAL, g.$COLUMN_GROUP_OWNER_UID
+            ORDER BY g.$COLUMN_GROUP_IS_PERSONAL DESC, g.$COLUMN_GROUP_CREATED_AT DESC, g.$COLUMN_ID DESC
         """.trimIndent()
-        readableDatabase.rawQuery(sql, arrayOf("$monthPrefix%")).use { cursor ->
+        readableDatabase.rawQuery(sql, arrayOf("$monthPrefix%", ownerUid)).use { cursor ->
             while (cursor.moveToNext()) {
                 groups += ExpenseGroup(
                     id = cursor.getLong(0),
                     name = cursor.getString(1),
                     expenseCount = cursor.getInt(2),
-                    monthlyTotal = cursor.getDouble(3)
+                    monthlyTotal = cursor.getDouble(3),
+                    isPersonal = cursor.getInt(4) == 1,
+                    ownerUid = cursor.getString(5)
                 )
             }
         }
@@ -249,7 +385,7 @@ class ExpenseDatabase(context: Context) :
     fun getGroup(groupId: Long): ExpenseGroup? =
         readableDatabase.query(
             TABLE_GROUPS,
-            arrayOf(COLUMN_ID, COLUMN_GROUP_NAME),
+            arrayOf(COLUMN_ID, COLUMN_GROUP_NAME, COLUMN_GROUP_IS_PERSONAL, COLUMN_GROUP_OWNER_UID),
             "$COLUMN_ID = ?",
             arrayOf(groupId.toString()),
             null,
@@ -261,7 +397,9 @@ class ExpenseDatabase(context: Context) :
                 id = cursor.getLong(0),
                 name = cursor.getString(1),
                 expenseCount = 0,
-                monthlyTotal = 0.0
+                monthlyTotal = 0.0,
+                isPersonal = cursor.getInt(2) == 1,
+                ownerUid = cursor.getString(3)
             )
         }
 
@@ -335,8 +473,11 @@ class ExpenseDatabase(context: Context) :
 
     private companion object {
         const val DATABASE_NAME = "expenses.db"
-        const val DATABASE_VERSION = 4
+        const val DATABASE_VERSION = 6
         const val TABLE_GROUPS = "expense_groups"
+        const val INDEX_PERSONAL_GROUP_OWNER = "index_personal_group_owner"
+        const val COLUMN_GROUP_OWNER_UID = "owner_uid"
+        const val COLUMN_GROUP_IS_PERSONAL = "is_personal"
         const val TABLE_MEMBERS = "group_members"
         const val TABLE_EXPENSES = "expenses"
         const val COLUMN_ID = "id"
@@ -344,6 +485,7 @@ class ExpenseDatabase(context: Context) :
         const val COLUMN_GROUP_NAME = "name"
         const val COLUMN_GROUP_CREATED_AT = "created_at"
         const val COLUMN_MEMBER_NAME = "name"
+        const val COLUMN_MEMBER_EMAIL = "email"
         const val COLUMN_MEMBER_ACTIVE = "is_active"
         const val COLUMN_PAID_BY_MEMBER_ID = "paid_by_member_id"
         const val COLUMN_AMOUNT = "amount"

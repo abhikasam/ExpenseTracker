@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "689138595106",
+    "project_id": "expense-tracker-633c1",
+    "storage_bucket": "expense-tracker-633c1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:689138595106:android:ba1923c3c577e35a04e17b",
+        "android_client_info": {
+          "package_name": "com.example.expensetracker"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "689138595106-4laom41js3queo6dt7p3fod7ts8jtc40.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.expensetracker",
+            "certificate_hash": "7e41e080773587dd16e9ab7d916f6cd9f0bb238b"
+          }
+        },
+        {
+          "client_id": "689138595106-g2adl6ffkbrio4diqt2m60tqfhm7u2pb.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAG8UsABJP8XbIlqP_flMvpRdbyH-wrQjY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "689138595106-g2adl6ffkbrio4diqt2m60tqfhm7u2pb.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

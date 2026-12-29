@@ -15,6 +15,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
+import com.google.firebase.auth.FirebaseAuth
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,7 +32,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!requireVerifiedSession()) return
         database = ExpenseDatabase(this)
+        FirebaseAuth.getInstance().currentUser?.uid?.let(database::ensurePersonalGroup)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
@@ -42,7 +45,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!requireVerifiedSession()) return
         if (::groupList.isInitialized) refreshGroups()
+    }
+
+    private fun requireVerifiedSession(): Boolean {
+        if (FirebaseAuth.getInstance().currentUser?.isEmailVerified == true) return true
+        startActivity(android.content.Intent(this, AuthActivity::class.java))
+        finish()
+        return false
+    }
+
+    private fun signOut() {
+        FirebaseAuth.getInstance().signOut()
+        startActivity(android.content.Intent(this, AuthActivity::class.java))
+        finish()
     }
 
     private fun createScreen() {
@@ -56,8 +73,22 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(22), dp(22), dp(22), dp(32))
         }
 
-        val eyebrow = label("EXPENSE TRACKER", 12f, muted, true)
-        content.addView(eyebrow)
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topBar.addView(label("EXPENSE TRACKER", 12f, muted, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(TextView(this).apply {
+            text = "Sign out"
+            textSize = 13f
+            setTextColor(green)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(8), dp(6), 0, dp(6))
+            setOnClickListener { signOut() }
+        })
+        content.addView(topBar)
         content.addView(label("Your groups", 30f, ink, true).apply {
             setPadding(0, dp(4), 0, dp(5))
         })
@@ -105,8 +136,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshGroups() {
+        val ownerUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
         val monthPrefix = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date())
-        val groups = database.getGroups(monthPrefix)
+        val groups = database.getGroups(monthPrefix, ownerUid)
         groupList.removeAllViews()
         if (groups.isEmpty()) {
             val empty = LinearLayout(this).apply {
@@ -198,7 +230,9 @@ class MainActivity : AppCompatActivity() {
                 if (name.isBlank()) {
                     nameInput.error = "Enter a group name"
                 } else {
-                    val groupId = database.createGroup(name)
+                    val ownerUid = FirebaseAuth.getInstance().currentUser?.uid
+                    if (ownerUid == null) return@setOnClickListener
+                    val groupId = database.createGroup(name, ownerUid)
                     refreshGroups()
                     dialog.dismiss()
                     startActivity(android.content.Intent(this, GroupExpensesActivity::class.java)

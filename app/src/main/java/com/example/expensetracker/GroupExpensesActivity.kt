@@ -1,11 +1,14 @@
 package com.example.expensetracker
 
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
+import android.util.Log
+import android.util.Patterns
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -16,8 +19,12 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,6 +34,7 @@ private val expenseCategories = listOf("Food", "Transport", "Shopping", "Bills",
 class GroupExpensesActivity : AppCompatActivity() {
     private var groupId: Long = -1L
     private lateinit var groupName: String
+    private var isPersonalGroup = false
 
     companion object {
         const val EXTRA_GROUP_ID = "expense_group_id"
@@ -52,6 +60,7 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!requireVerifiedSession()) return
         database = ExpenseDatabase(this)
         groupId = intent.getLongExtra(EXTRA_GROUP_ID, -1L)
         val selectedGroup = database.getGroup(groupId)
@@ -59,7 +68,13 @@ class GroupExpensesActivity : AppCompatActivity() {
             finish()
             return
         }
+        val currentUid = FirebaseAuth.getInstance().currentUser?.uid
+        if (selectedGroup.isPersonal && selectedGroup.ownerUid != currentUid) {
+            finish()
+            return
+        }
         groupName = selectedGroup.name
+        isPersonalGroup = selectedGroup.isPersonal
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
@@ -67,6 +82,18 @@ class GroupExpensesActivity : AppCompatActivity() {
         createScreen()
         refreshMembers()
         refreshExpenses()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requireVerifiedSession()
+    }
+
+    private fun requireVerifiedSession(): Boolean {
+        if (FirebaseAuth.getInstance().currentUser?.isEmailVerified == true) return true
+        startActivity(Intent(this, AuthActivity::class.java))
+        finish()
+        return false
     }
 
     private fun createScreen() {
@@ -85,7 +112,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        brand.addView(label("GROUP EXPENSES", 12f, muted, true))
+        brand.addView(label(if (isPersonalGroup) "PERSONAL GROUP" else "GROUP EXPENSES", 12f, muted, true))
         brand.addView(label(groupName, 27f, ink, true).apply {
             setPadding(0, dp(3), 0, 0)
         })
@@ -136,10 +163,17 @@ class GroupExpensesActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(green)
             setPadding(dp(8), dp(5), dp(4), dp(5))
+            visibility = if (isPersonalGroup) View.GONE else View.VISIBLE
             setOnClickListener { showAddMemberDialog() }
         })
         peopleCard.addView(peopleHeading)
-        peopleCard.addView(label("D marks a removed person; their paid total and expenses remain.", 12f, muted, false).apply {
+        peopleCard.addView(label(
+            if (isPersonalGroup) "Only you can add expenses to this personal group."
+            else "D marks a removed person; their paid total and expenses remain.",
+            12f,
+            muted,
+            false
+        ).apply {
             setPadding(0, dp(4), 0, dp(10))
         })
         membersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -260,7 +294,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                     })
                 }
                 row.addView(label("₹${formatAmount(member.contribution)}", 14f, if (removed) red else ink, true))
-                if (member.isActive) {
+                if (member.isActive || member.contribution == 0.0) {
                     row.isClickable = true
                     row.isFocusable = true
                     row.setOnClickListener { showMemberOptions(member) }
@@ -279,10 +313,23 @@ class GroupExpensesActivity : AppCompatActivity() {
     }
 
     private fun showMemberOptions(member: GroupMember) {
+        if (isPersonalGroup) return
+        val canDeletePermanently = member.contribution == 0.0
+        val actions = if (canDeletePermanently) {
+            if (member.isActive) arrayOf("Edit name", "Delete completely")
+            else arrayOf("Delete completely")
+        } else {
+            arrayOf("Edit name", "Remove person")
+        }
         AlertDialog.Builder(this)
             .setTitle(member.name)
-            .setItems(arrayOf("Edit name", "Delete person")) { _, choice ->
-                if (choice == 0) showEditMemberDialog(member) else confirmDeleteMember(member)
+            .setItems(actions) { _, choice ->
+                when {
+                    canDeletePermanently && !member.isActive -> confirmPermanentDeleteMember(member)
+                    choice == 0 -> showEditMemberDialog(member)
+                    canDeletePermanently -> confirmPermanentDeleteMember(member)
+                    else -> confirmDeleteMember(member)
+                }
             }
             .show()
     }
@@ -317,6 +364,32 @@ class GroupExpensesActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun confirmPermanentDeleteMember(member: GroupMember) {
+        if (member.isActive && members.count { it.isActive } <= 1) {
+            AlertDialog.Builder(this)
+                .setMessage("Keep at least one active person in the group.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setMessage("Delete ${member.name} completely? They have no recorded contribution, so their member entry can be removed.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete completely") { _, _ ->
+                if (database.deleteMemberPermanently(groupId, member.id)) {
+                    refreshExpenses()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "This person has an expense or is the last active group member, so they were kept in the group.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .show()
+    }
+
     private fun confirmDeleteMember(member: GroupMember) {
         if (members.count { it.isActive } <= 1) {
             AlertDialog.Builder(this)
@@ -340,28 +413,100 @@ class GroupExpensesActivity : AppCompatActivity() {
     }
 
     private fun showAddMemberDialog() {
-        val nameInput = input("Person's name", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+        if (isPersonalGroup) return
+        val firstNameInput = input(
+            "First name",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        )
+        val lastNameInput = input(
+            "Last name",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        )
+        val emailInput = input(
+            "Email address",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        )
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
-            addView(nameInput, matchWrap())
+            addView(firstNameInput, margins(bottom = 8))
+            addView(lastNameInput, margins(bottom = 8))
+            addView(emailInput, matchWrap())
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Add a person")
+            .setTitle("Invite by email")
             .setView(container)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Add", null)
+            .setPositiveButton("Add & invite", null)
             .create()
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val name = nameInput.text.toString().trim()
-                if (name.isBlank()) {
-                    nameInput.error = "Enter a name"
-                } else if (!database.addMember(groupId, name)) {
-                    nameInput.error = "That person is already in this group"
-                } else {
-                    refreshMembers()
-                    dialog.dismiss()
+            val inviteButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            inviteButton.setOnClickListener {
+                val firstName = firstNameInput.text.toString().trim()
+                val lastName = lastNameInput.text.toString().trim()
+                val email = emailInput.text.toString().trim()
+                when {
+                    firstName.isBlank() -> firstNameInput.error = "Enter the person's first name"
+                    lastName.isBlank() -> lastNameInput.error = "Enter the person's last name"
+                    !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
+                        emailInput.error = "Enter a valid email address"
+                    database.hasMemberEmail(groupId, email) ->
+                        emailInput.error = "This email is already in the group"
+                    else -> {
+                        inviteButton.isEnabled = false
+                        val inviteData = mapOf(
+                            "to" to email,
+                            "firstName" to firstName,
+                            "lastName" to lastName,
+                            "groupName" to groupName
+                        )
+                        FirebaseFunctions.getInstance().apply {
+                            if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                                useEmulator("10.0.2.2", 5001)
+                            }
+                        }.getHttpsCallable("sendGroupInvitation")
+                            .call(inviteData)
+                            .addOnSuccessListener {
+                                val fullName = "$firstName $lastName"
+                                if (database.addMember(groupId, email, fullName)) {
+                                    refreshMembers()
+                                    dialog.dismiss()
+                                    Toast.makeText(
+                                        this,
+                                        "Invitation sent to $fullName",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } else {
+                                    inviteButton.isEnabled = true
+                                    Toast.makeText(
+                                        this,
+                                        "Invitation was sent, but this person couldn't be added to the group.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                            .addOnFailureListener { error ->
+                                inviteButton.isEnabled = true
+                                Log.w("GroupExpenses", "Group invitation send failed", error)
+                                val message = when ((error as? FirebaseFunctionsException)?.code) {
+                                    FirebaseFunctionsException.Code.NOT_FOUND ->
+                                        "The invitation service isn't deployed to Firebase yet."
+                                    FirebaseFunctionsException.Code.UNAUTHENTICATED,
+                                    FirebaseFunctionsException.Code.PERMISSION_DENIED ->
+                                        "Verify your email address before sending invitations."
+                                    FirebaseFunctionsException.Code.FAILED_PRECONDITION ->
+                                        "Email delivery isn't configured. Check the SMTP settings and sender address."
+                                    FirebaseFunctionsException.Code.UNAVAILABLE,
+                                    FirebaseFunctionsException.Code.DEADLINE_EXCEEDED ->
+                                        "The email service is unavailable. Check the SMTP host, port, and credentials."
+                                    FirebaseFunctionsException.Code.INVALID_ARGUMENT ->
+                                        error.message ?: "Check the invite details and try again."
+                                    else ->
+                                        "Couldn't send the invitation. Check Firebase Function deployment and SMTP settings."
+                                }
+                                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                            }
+                    }
                 }
             }
         }
