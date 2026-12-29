@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
+import android.text.TextUtils
 import android.util.Log
 import android.util.Patterns
 import android.view.Gravity
@@ -32,14 +33,16 @@ import java.util.Locale
 private val expenseCategories = listOf("Food", "Transport", "Shopping", "Bills", "Health", "Entertainment", "Other")
 
 class GroupExpensesActivity : AppCompatActivity() {
-    private var groupId: Long = -1L
+    private var groupId: String = ""
+    private var currentGroup: ExpenseGroup? = null
     private lateinit var groupName: String
     private var isPersonalGroup = false
+    private var canDeleteGroup = false
 
     companion object {
         const val EXTRA_GROUP_ID = "expense_group_id"
     }
-    private lateinit var database: ExpenseDatabase
+    private lateinit var repository: FirestoreExpenseRepository
     private lateinit var amountInput: EditText
     private lateinit var noteInput: EditText
     private lateinit var categoryInput: Spinner
@@ -47,11 +50,12 @@ class GroupExpensesActivity : AppCompatActivity() {
     private lateinit var membersContainer: LinearLayout
     private var members: List<GroupMember> = emptyList()
     private var activePayerMembers: List<GroupMember> = emptyList()
-    private var memberNames: Map<Long, String> = emptyMap()
+    private var memberNames: Map<String, String> = emptyMap()
     private lateinit var summaryText: TextView
     private lateinit var summaryPeriod: TextView
     private lateinit var categoryBreakdown: LinearLayout
     private lateinit var expenseList: LinearLayout
+    private var screenCreated = false
 
     private val ink = Color.rgb(32, 47, 43)
     private val muted = Color.rgb(111, 126, 120)
@@ -62,32 +66,86 @@ class GroupExpensesActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!requireVerifiedSession()) return
-        database = ExpenseDatabase(this)
-        groupId = intent.getLongExtra(EXTRA_GROUP_ID, -1L)
-        val selectedGroup = database.getGroup(groupId)
-        if (selectedGroup == null) {
+        repository = FirestoreExpenseRepository(this)
+        groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
+        if (groupId.isBlank()) {
             finish()
             return
         }
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid
-        if (selectedGroup.isPersonal && selectedGroup.ownerUid != currentUid) {
-            finish()
-            return
-        }
-        groupName = selectedGroup.name
-        isPersonalGroup = selectedGroup.isPersonal
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
         }
-        createScreen()
-        refreshMembers()
-        refreshExpenses()
+        showLoadingScreen()
+        loadGroupDetails(initialLoad = true)
     }
 
     override fun onResume() {
         super.onResume()
-        requireVerifiedSession()
+        if (!requireVerifiedSession()) return
+        if (screenCreated) {
+            loadGroupDetails(initialLoad = false)
+        }
+    }
+
+    private fun showLoadingScreen() {
+        val loading = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(canvas)
+            addView(label("Loading group…", 15f, muted, false))
+        }
+        setContentView(loading)
+    }
+
+    private fun loadGroupDetails(initialLoad: Boolean) {
+        val currentUser = FirebaseAuth.getInstance().currentUser ?: return
+        repository.getGroupDetails(groupId) { result ->
+            if (isFinishing || isDestroyed) return@getGroupDetails
+            result.onSuccess { details ->
+                if (details == null) {
+                    Toast.makeText(this, "This group no longer exists.", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return@onSuccess
+                }
+                val selectedGroup = details.group
+                if (selectedGroup.isPersonal && selectedGroup.ownerUid != currentUser.uid) {
+                    finish()
+                    return@onSuccess
+                }
+                currentGroup = selectedGroup
+                groupName = selectedGroup.name
+                isPersonalGroup = selectedGroup.isPersonal
+                canDeleteGroup = !selectedGroup.isPersonal && selectedGroup.ownerUid == currentUser.uid
+                if (!screenCreated) {
+                    createScreen()
+                    screenCreated = true
+                }
+                renderDetails(details.members, details.expenses)
+                if (initialLoad) {
+                    repository.linkMemberAndExpensesToUser(
+                        group = selectedGroup,
+                        userUid = currentUser.uid,
+                        displayName = currentUser.displayName,
+                        email = currentUser.email,
+                        members = details.members,
+                        expenses = details.expenses
+                    ) { migrated ->
+                        if (migrated && !isFinishing && !isDestroyed) {
+                            loadGroupDetails(initialLoad = false)
+                        }
+                    }
+                }
+            }.onFailure { error ->
+                Log.w("GroupExpenses", "Could not load group details", error)
+                Toast.makeText(
+                    this,
+                    error.localizedMessage ?: "Couldn't load group from Firestore.",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (!screenCreated) finish()
+            }
+        }
     }
 
     private fun requireVerifiedSession(): Boolean {
@@ -95,6 +153,27 @@ class GroupExpensesActivity : AppCompatActivity() {
         startActivity(Intent(this, AuthActivity::class.java))
         finish()
         return false
+    }
+
+    private fun confirmDeleteGroup() {
+        if (!canDeleteGroup) return
+        AlertDialog.Builder(this)
+            .setTitle("Delete group?")
+            .setMessage("Delete $groupName and all of its members and expenses? This can't be undone.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                repository.deleteGroup(groupId) { result ->
+                    if (isFinishing || isDestroyed) return@deleteGroup
+                    result.onSuccess {
+                        Toast.makeText(this, "Group deleted", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { error ->
+                        Log.w("GroupExpenses", "Could not delete group", error)
+                        Toast.makeText(this, "Couldn't delete this group", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .show()
     }
 
     private fun createScreen() {
@@ -105,7 +184,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply { clipToPadding = false }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(18), dp(22), dp(30))
+            setPadding(dp(22), dp(36), dp(22), dp(30))
         }
 
         val topRow = LinearLayout(this).apply {
@@ -122,13 +201,36 @@ class GroupExpensesActivity : AppCompatActivity() {
             contentDescription = "Back to groups"
             setOnClickListener { finish() }
         })
-        topRow.addView(label(groupName, 24f, ink, true), LinearLayout.LayoutParams(
+        topRow.addView(label(groupName, 22f, ink, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(
             0,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             1f
         ).apply {
             marginStart = dp(14)
         })
+        if (canDeleteGroup) {
+            topRow.addView(TextView(this).apply {
+                text = "Delete"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.rgb(176, 49, 57))
+                gravity = Gravity.CENTER
+                background = rounded(Color.WHITE, 12, Color.rgb(239, 205, 207))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Delete group"
+                setOnClickListener { confirmDeleteGroup() }
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(44)
+            ).apply {
+                marginStart = dp(8)
+            })
+        }
         content.addView(topRow, margins(bottom = 22))
 
         val hero = LinearLayout(this).apply {
@@ -248,9 +350,12 @@ class GroupExpensesActivity : AppCompatActivity() {
         setContentView(root)
     }
 
-    private fun refreshMembers() {
-        members = database.getMembers(groupId)
-        memberNames = database.getMemberNames(groupId)
+    private fun renderMembers(loadedMembers: List<GroupMember>) {
+        members = loadedMembers
+        memberNames = loadedMembers.associate { member ->
+            val labelName = displayMemberName(member)
+            member.id to if (member.isActive) labelName else "$labelName (removed)"
+        }
         val activeMembers = members.filter { it.isActive }
         activePayerMembers = activeMembers
         membersContainer.removeAllViews()
@@ -259,6 +364,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         } else {
             members.forEachIndexed { index, member ->
                 val removed = !member.isActive
+                val shownName = displayMemberName(member)
                 val red = Color.rgb(183, 55, 62)
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -267,7 +373,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                     if (removed) background = rounded(Color.rgb(255, 241, 241), 13)
                 }
                 val badge = TextView(this).apply {
-                    text = if (removed) "D" else member.name.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
+                    text = if (removed) "D" else shownName.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
                     textSize = 13f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
@@ -275,7 +381,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                     background = rounded(if (removed) Color.rgb(255, 220, 222) else Color.rgb(231, 240, 234), 12)
                 }
                 row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
-                row.addView(label(member.name, 14f, if (removed) red else ink, true).apply {
+                row.addView(label(shownName, 14f, if (removed) red else ink, true).apply {
                     setPadding(dp(10), 0, dp(8), 0)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 if (removed) {
@@ -287,12 +393,14 @@ class GroupExpensesActivity : AppCompatActivity() {
                         gravity = Gravity.CENTER
                         setPadding(dp(10), dp(7), dp(10), dp(7))
                         background = rounded(Color.rgb(231, 240, 234), 10)
-                        contentDescription = "Add back ${member.name}"
+                        contentDescription = "Add back $shownName"
                         isClickable = true
                         isFocusable = true
                         setOnClickListener {
-                            if (database.restoreMember(groupId, member.id)) {
-                                refreshExpenses()
+                            repository.setMemberActive(groupId, member, true) { result ->
+                                if (isFinishing || isDestroyed) return@setMemberActive
+                                result.onSuccess { loadGroupDetails(false) }
+                                    .onFailure { Toast.makeText(this@GroupExpensesActivity, "Couldn't restore member.", Toast.LENGTH_LONG).show() }
                             }
                         }
                     })
@@ -311,9 +419,29 @@ class GroupExpensesActivity : AppCompatActivity() {
             payerInput.adapter = ArrayAdapter(
                 this,
                 android.R.layout.simple_spinner_dropdown_item,
-                activePayerMembers.map { it.name }
+                activePayerMembers.map { displayMemberName(it) }
             )
+            val currentUserPayerIndex = activePayerMembers.indexOfFirst {
+                isCurrentUser(it)
+            }
+            payerInput.setSelection(currentUserPayerIndex.coerceAtLeast(0))
         }
+    }
+
+    private fun isCurrentUser(member: GroupMember): Boolean {
+        val user = FirebaseAuth.getInstance().currentUser ?: return false
+        return member.userUid == user.uid ||
+            member.id == user.uid ||
+            member.email?.equals(user.email, ignoreCase = true) == true ||
+            (member.id == "owner" && currentGroup?.ownerUid == user.uid)
+    }
+
+    private fun displayMemberName(member: GroupMember): String =
+        if (isCurrentUser(member)) "You" else member.name
+
+    private fun paidByUidFor(payer: GroupMember): String? {
+        val user = FirebaseAuth.getInstance().currentUser ?: return null
+        return payer.userUid ?: user.uid.takeIf { isCurrentUser(payer) }
     }
 
     private fun showMemberOptions(member: GroupMember) {
@@ -326,7 +454,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             arrayOf("Edit name", "Remove person")
         }
         AlertDialog.Builder(this)
-            .setTitle(member.name)
+            .setTitle(displayMemberName(member))
             .setItems(actions) { _, choice ->
                 when {
                     canDeletePermanently && !member.isActive -> confirmPermanentDeleteMember(member)
@@ -353,15 +481,27 @@ class GroupExpensesActivity : AppCompatActivity() {
             .setPositiveButton("Save", null)
             .create()
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            saveButton.setOnClickListener {
                 val newName = nameInput.text.toString().trim()
-                if (newName.isBlank()) {
-                    nameInput.error = "Enter a name"
-                } else if (!database.renameMember(groupId, member.id, newName)) {
-                    nameInput.error = "That name is already in this group"
-                } else {
-                    refreshExpenses()
-                    dialog.dismiss()
+                val duplicate = members.any { it.id != member.id && it.name.equals(newName, ignoreCase = true) }
+                when {
+                    newName.isBlank() -> nameInput.error = "Enter a name"
+                    duplicate -> nameInput.error = "That name is already in this group"
+                    else -> {
+                        saveButton.isEnabled = false
+                        repository.renameMember(groupId, member.id, newName) { result ->
+                            if (isFinishing || isDestroyed) return@renameMember
+                            result.onSuccess {
+                                dialog.dismiss()
+                                loadGroupDetails(false)
+                            }.onFailure { error ->
+                                saveButton.isEnabled = true
+                                Log.w("GroupExpenses", "Rename member failed", error)
+                                nameInput.error = "Couldn't rename this person."
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -376,19 +516,26 @@ class GroupExpensesActivity : AppCompatActivity() {
                 .show()
             return
         }
+        if (member.id == currentGroup?.ownerUid || member.id == "owner" || member.contribution != 0.0) {
+            Toast.makeText(
+                this,
+                "This person can't be deleted completely from this group.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
 
         AlertDialog.Builder(this)
             .setMessage("Delete ${member.name} completely? They have no recorded contribution, so their member entry can be removed.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete completely") { _, _ ->
-                if (database.deleteMemberPermanently(groupId, member.id)) {
-                    refreshExpenses()
-                } else {
-                    Toast.makeText(
-                        this,
-                        "This person has an expense or is the last active group member, so they were kept in the group.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                repository.deleteMemberPermanently(groupId, member) { result ->
+                    if (isFinishing || isDestroyed) return@deleteMemberPermanently
+                    result.onSuccess { loadGroupDetails(false) }
+                        .onFailure { error ->
+                            Log.w("GroupExpenses", "Delete member failed", error)
+                            Toast.makeText(this, "Couldn't delete this person.", Toast.LENGTH_LONG).show()
+                        }
                 }
             }
             .show()
@@ -409,8 +556,13 @@ class GroupExpensesActivity : AppCompatActivity() {
             )
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
-                if (database.deleteMember(groupId, member.id)) {
-                    refreshExpenses()
+                repository.setMemberActive(groupId, member, false) { result ->
+                    if (isFinishing || isDestroyed) return@setMemberActive
+                    result.onSuccess { loadGroupDetails(false) }
+                        .onFailure { error ->
+                            Log.w("GroupExpenses", "Soft remove member failed", error)
+                            Toast.makeText(this, "Couldn't remove this person.", Toast.LENGTH_LONG).show()
+                        }
                 }
             }
             .show()
@@ -442,15 +594,29 @@ class GroupExpensesActivity : AppCompatActivity() {
             val inviteButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             inviteButton.setOnClickListener {
                 val email = emailInput.text.toString().trim()
+                val normalizedEmail = email.lowercase(Locale.ROOT)
                 val enteredNickname = nicknameInput.text.toString().trim()
                 val nickname = enteredNickname.ifBlank { email.substringBefore('@') }
+                val existingMemberByEmail = members.firstOrNull {
+                    it.email?.trim()?.equals(email, ignoreCase = true) == true
+                }
+                val currentUser = FirebaseAuth.getInstance().currentUser
+                val isOwnEmail = currentUser?.email?.trim()?.equals(email, ignoreCase = true) == true &&
+                    currentGroup?.ownerUid == currentUser.uid
+                val emailOnGroup = currentGroup?.memberEmails
+                    ?.any { it.trim().equals(normalizedEmail, ignoreCase = true) } == true
+                val nameExists = members.any { it.name.trim().equals(nickname, ignoreCase = true) }
                 when {
                     !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
                         emailInput.error = "Enter a valid email address"
                     nickname.length > 80 ->
                         nicknameInput.error = "Nickname must be 80 characters or fewer"
-                    database.hasMemberEmail(groupId, email) ->
-                        emailInput.error = "This email is already in the group"
+                    existingMemberByEmail != null && !existingMemberByEmail.isActive ->
+                        emailInput.error = "This person was removed earlier. Use 'Add back' instead."
+                    existingMemberByEmail != null || isOwnEmail || emailOnGroup ->
+                        emailInput.error = "This user is already in the group"
+                    nameExists ->
+                        nicknameInput.error = "That name is already in this group"
                     else -> {
                         inviteButton.isEnabled = false
                         val inviteData = mapOf(
@@ -464,22 +630,33 @@ class GroupExpensesActivity : AppCompatActivity() {
                             }
                         }.getHttpsCallable("sendGroupInvitation")
                             .call(inviteData)
-                            .addOnSuccessListener {
-                                if (database.addMember(groupId, email, nickname)) {
-                                    refreshMembers()
-                                    dialog.dismiss()
-                                    Toast.makeText(
-                                        this,
-                                        "Invitation sent to $nickname",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                } else {
-                                    inviteButton.isEnabled = true
-                                    Toast.makeText(
-                                        this,
-                                        "Invitation was sent, but this person couldn't be added to the group.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                            .addOnSuccessListener { functionResult ->
+                                val invitedUid = (functionResult.data as? Map<*, *>)
+                                    ?.get("invitedUid") as? String
+                                repository.addMember(groupId, email, nickname, invitedUid) { result ->
+                                    if (isFinishing || isDestroyed) return@addMember
+                                    result.onSuccess {
+                                        dialog.dismiss()
+                                        loadGroupDetails(false)
+                                        Toast.makeText(
+                                            this,
+                                            "Invitation sent to $nickname",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }.onFailure { error ->
+                                        inviteButton.isEnabled = true
+                                        Log.w("GroupExpenses", "Could not save invited member", error)
+                                        if (error is FirestoreExpenseRepository.DuplicateMemberException) {
+                                            emailInput.error = error.message
+                                            loadGroupDetails(false)
+                                        } else {
+                                            Toast.makeText(
+                                                this,
+                                                "Invitation was sent, but this person couldn't be added to the group.",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
                                 }
                             }
                             .addOnFailureListener { error ->
@@ -511,35 +688,41 @@ class GroupExpensesActivity : AppCompatActivity() {
     }
 
     private fun addExpense() {
-
         val amount = amountInput.text.toString().trim().toDoubleOrNull()
         if (amount == null || amount <= 0.0) {
             amountInput.error = "Enter an amount greater than zero"
             return
         }
         val payer = activePayerMembers.getOrNull(payerInput.selectedItemPosition) ?: return
-        database.insert(
-            groupId,
-            payer.id,
-            amount,
-            categoryInput.selectedItem.toString(),
-            noteInput.text.toString().trim(),
-            today()
-        )
-        amountInput.text.clear()
-        noteInput.text.clear()
-        categoryInput.setSelection(0)
-        refreshExpenses()
+        repository.addExpense(
+            groupId = groupId,
+            paidByMemberId = payer.id,
+            paidByUserUid = paidByUidFor(payer),
+            amount = amount,
+            category = categoryInput.selectedItem.toString(),
+            note = noteInput.text.toString().trim(),
+            date = today()
+        ) { result ->
+            if (isFinishing || isDestroyed) return@addExpense
+            result.onSuccess {
+                amountInput.text.clear()
+                noteInput.text.clear()
+                categoryInput.setSelection(0)
+                loadGroupDetails(false)
+            }.onFailure { error ->
+                Log.w("GroupExpenses", "Add expense failed", error)
+                Toast.makeText(this, "Couldn't save expense to Firestore.", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
-    private fun refreshExpenses() {
-        val expenses = database.getAll(groupId)
+    private fun renderDetails(loadedMembers: List<GroupMember>, expenses: List<Expense>) {
         val month = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date())
         val monthExpenses = expenses.filter { it.date.startsWith(month) }
         summaryText.text = "₹${formatAmount(monthExpenses.sumOf { it.amount })}"
         summaryPeriod.text = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date())
 
-        refreshMembers()
+        renderMembers(loadedMembers)
         categoryBreakdown.removeAllViews()
         val totals = monthExpenses.groupBy { it.category }
             .mapValues { entry -> entry.value.sumOf { it.amount } }
@@ -655,7 +838,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             adapter = ArrayAdapter(
                 this@GroupExpensesActivity,
                 android.R.layout.simple_spinner_dropdown_item,
-                activeMembers.map { it.name }
+                activeMembers.map { displayMemberName(it) }
             )
             setSelection(activeMembers.indexOfFirst { it.id == expense.paidByMemberId }.coerceAtLeast(0))
         }
@@ -670,7 +853,8 @@ class GroupExpensesActivity : AppCompatActivity() {
             .setPositiveButton("Save", null)
             .create()
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            saveButton.setOnClickListener {
                 val updatedAmount = amount.text.toString().trim().toDoubleOrNull()
                 if (updatedAmount == null || updatedAmount <= 0.0) {
                     amount.error = "Enter an amount greater than zero"
@@ -680,14 +864,24 @@ class GroupExpensesActivity : AppCompatActivity() {
                         amount.error = "Add a person to this group first"
                         return@setOnClickListener
                     }
-                    database.update(expense.copy(
+                    saveButton.isEnabled = false
+                    repository.updateExpense(expense.copy(
                         paidByMemberId = selectedPayer.id,
+                        paidByUserUid = paidByUidFor(selectedPayer),
                         amount = updatedAmount,
                         category = category.selectedItem.toString(),
                         note = note.text.toString().trim()
-                    ))
-                    refreshExpenses()
-                    dialog.dismiss()
+                    )) { result ->
+                        if (isFinishing || isDestroyed) return@updateExpense
+                        result.onSuccess {
+                            dialog.dismiss()
+                            loadGroupDetails(false)
+                        }.onFailure { error ->
+                            saveButton.isEnabled = true
+                            Log.w("GroupExpenses", "Update expense failed", error)
+                            Toast.makeText(this, "Couldn't update expense.", Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             }
         }
@@ -698,8 +892,14 @@ class GroupExpensesActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setMessage("Delete this expense?")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
-                database.delete(groupId, expense.id)
-                refreshExpenses()
+                repository.deleteExpense(groupId, expense.id) { result ->
+                    if (isFinishing || isDestroyed) return@deleteExpense
+                    result.onSuccess { loadGroupDetails(false) }
+                        .onFailure { error ->
+                            Log.w("GroupExpenses", "Delete expense failed", error)
+                            Toast.makeText(this, "Couldn't delete expense.", Toast.LENGTH_LONG).show()
+                        }
+                }
             }
             .show()
     }

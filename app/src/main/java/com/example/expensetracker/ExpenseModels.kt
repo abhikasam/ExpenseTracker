@@ -1,29 +1,41 @@
 package com.example.expensetracker
 
 data class ExpenseGroup(
-    val id: Long,
+    val id: String,
     val name: String,
     val expenseCount: Int,
     val monthlyTotal: Double,
     val isPersonal: Boolean = false,
-    val ownerUid: String? = null
+    val ownerUid: String = "",
+    val memberEmails: List<String> = emptyList(),
+    val createdAtMillis: Long = 0L
 )
 
 data class GroupMember(
-    val id: Long,
-    val groupId: Long,
+    val id: String,
+    val groupId: String,
     val name: String,
     val email: String?,
     val contribution: Double,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val userUid: String? = null,
+    val createdAtMillis: Long = 0L
 )
 
 data class Expense(
-    val id: Long,
-    val groupId: Long,
-    val paidByMemberId: Long,
+    val id: String,
+    val groupId: String,
+    val paidByMemberId: String,
     val amount: Double,
     val category: String,
     val note: String,
-    val date: String
+    val date: String,
+    val paidByUserUid: String? = null,
+    val createdAtMillis: Long = 0L
+)
+
+data class GroupDetails(
+    val group: ExpenseGroup,
+    val members: List<GroupMember>,
+    val expenses: List<Expense>
 )
