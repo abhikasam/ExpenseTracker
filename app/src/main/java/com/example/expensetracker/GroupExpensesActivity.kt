@@ -241,8 +241,22 @@ class GroupExpensesActivity : AppCompatActivity() {
                     setPadding(dp(10), 0, dp(8), 0)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 if (removed) {
-                    row.addView(label("REMOVED", 9f, red, true).apply {
-                        setPadding(dp(4), 0, dp(8), 0)
+                    row.addView(TextView(this).apply {
+                        text = "Add back"
+                        textSize = 11f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(green)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(10), dp(7), dp(10), dp(7))
+                        background = rounded(Color.rgb(231, 240, 234), 10)
+                        contentDescription = "Add back ${member.name}"
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            if (database.restoreMember(groupId, member.id)) {
+                                refreshExpenses()
+                            }
+                        }
                     })
                 }
                 row.addView(label("₹${formatAmount(member.contribution)}", 14f, if (removed) red else ink, true))

@@ -137,6 +137,16 @@ class ExpenseDatabase(context: Context) :
             false
         }
 
+    fun restoreMember(groupId: Long, memberId: Long): Boolean {
+        val values = ContentValues().apply { put(COLUMN_MEMBER_ACTIVE, 1) }
+        return writableDatabase.update(
+            TABLE_MEMBERS,
+            values,
+            "$COLUMN_ID = ? AND $COLUMN_GROUP_ID = ? AND $COLUMN_MEMBER_ACTIVE = 0",
+            arrayOf(memberId.toString(), groupId.toString())
+        ) > 0
+    }
+
     fun deleteMember(groupId: Long, memberId: Long): Boolean {
         val db = writableDatabase
         val activeCount = db.rawQuery(
