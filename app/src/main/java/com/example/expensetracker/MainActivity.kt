@@ -1,28 +1,67 @@
 package com.example.expensetracker
 
+import android.accounts.Account
 import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import com.google.firebase.auth.FirebaseAuth
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 class MainActivity : AppCompatActivity() {
     private lateinit var database: ExpenseDatabase
     private lateinit var groupList: LinearLayout
+    private val profilePhotoExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val workbookExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var profilePhotoLoad: Future<*>? = null
+    private var pendingGroupName: String? = null
+
+    private val driveAuthorizationLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val groupName = pendingGroupName ?: return@registerForActivityResult
+            pendingGroupName = null
+            if (result.resultCode != RESULT_OK) {
+                showDriveMessage("Google Drive access wasn't granted. No group was created.")
+                return@registerForActivityResult
+            }
+
+            runCatching {
+                Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(result.data)
+            }.onSuccess { authorizationResult ->
+                createGroupAndUpload(groupName, authorizationResult.accessToken)
+            }.onFailure {
+                showDriveMessage("Couldn't authorize Google Drive. Please try again.")
+            }
+        }
 
     private val ink = Color.rgb(32, 47, 43)
     private val muted = Color.rgb(111, 126, 120)
@@ -51,15 +90,45 @@ class MainActivity : AppCompatActivity() {
 
     private fun requireVerifiedSession(): Boolean {
         if (FirebaseAuth.getInstance().currentUser?.isEmailVerified == true) return true
-        startActivity(android.content.Intent(this, AuthActivity::class.java))
+        startActivity(Intent(this, AuthActivity::class.java))
         finish()
         return false
     }
 
     private fun signOut() {
         FirebaseAuth.getInstance().signOut()
-        startActivity(android.content.Intent(this, AuthActivity::class.java))
+        startActivity(Intent(this, AuthActivity::class.java))
         finish()
+    }
+
+    private fun loadProfilePhoto(imageView: ImageView, photoUri: Uri) {
+        val photoAddress = photoUri.toString()
+        if (!photoAddress.startsWith("https://", ignoreCase = true)) return
+        imageView.tag = photoAddress
+        profilePhotoLoad = profilePhotoExecutor.submit {
+            val bitmap = runCatching {
+                URL(photoAddress).openConnection().apply {
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                }.getInputStream().use { stream -> BitmapFactory.decodeStream(stream) }
+            }.getOrNull()
+
+            imageView.post {
+                if (!isFinishing && !isDestroyed &&
+                    imageView.tag == photoAddress && bitmap != null
+                ) {
+                    imageView.clearColorFilter()
+                    imageView.setImageBitmap(bitmap)
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        profilePhotoLoad?.cancel(true)
+        profilePhotoExecutor.shutdownNow()
+        workbookExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     private fun createScreen() {
@@ -77,17 +146,36 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topBar.addView(label("EXPENSE TRACKER", 12f, muted, true),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(TextView(this).apply {
-            text = "Sign out"
-            textSize = 13f
-            setTextColor(green)
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, dp(1), 1f))
+        val profileImage = ImageView(this).apply {
+            contentDescription = "Google account menu"
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(231, 240, 234))
+                setStroke(dp(1), line)
+            }
+            clipToOutline = true
+            setImageResource(android.R.drawable.ic_menu_myplaces)
+            setColorFilter(green)
             isClickable = true
             isFocusable = true
-            setPadding(dp(8), dp(6), 0, dp(6))
-            setOnClickListener { signOut() }
+            setOnClickListener { image ->
+                PopupMenu(this@MainActivity, image).apply {
+                    menu.add("Sign out").setOnMenuItemClickListener {
+                        signOut()
+                        true
+                    }
+                }.show()
+            }
+        }
+        topBar.addView(profileImage, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            marginStart = dp(8)
+            topMargin = dp(8)
         })
+        FirebaseAuth.getInstance().currentUser?.photoUrl?.let { photoUrl ->
+            loadProfilePhoto(profileImage, photoUrl)
+        }
         content.addView(topBar)
         content.addView(label("Your groups", 30f, ink, true).apply {
             setPadding(0, dp(4), 0, dp(5))
@@ -199,7 +287,7 @@ class MainActivity : AppCompatActivity() {
         })
         row.addView(amount)
         row.setOnClickListener {
-            startActivity(android.content.Intent(this, GroupExpensesActivity::class.java)
+            startActivity(Intent(this, GroupExpensesActivity::class.java)
                 .putExtra(GroupExpensesActivity.EXTRA_GROUP_ID, group.id))
         }
         return row
@@ -230,17 +318,92 @@ class MainActivity : AppCompatActivity() {
                 if (name.isBlank()) {
                     nameInput.error = "Enter a group name"
                 } else {
-                    val ownerUid = FirebaseAuth.getInstance().currentUser?.uid
-                    if (ownerUid == null) return@setOnClickListener
-                    val groupId = database.createGroup(name, ownerUid)
-                    refreshGroups()
                     dialog.dismiss()
-                    startActivity(android.content.Intent(this, GroupExpensesActivity::class.java)
-                        .putExtra(GroupExpensesActivity.EXTRA_GROUP_ID, groupId))
+                    requestDriveAccessAndCreateGroup(name)
                 }
             }
         }
         dialog.show()
+    }
+
+    private fun requestDriveAccessAndCreateGroup(groupName: String) {
+        val user = FirebaseAuth.getInstance().currentUser
+        val email = user?.email
+        if (user?.uid == null || email.isNullOrBlank()) {
+            showDriveMessage("Please sign in with Google again before creating a group.")
+            return
+        }
+
+        pendingGroupName = groupName
+        val request = AuthorizationRequest.builder()
+            .setAccount(Account(email, GOOGLE_ACCOUNT_TYPE))
+            .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
+            .build()
+
+        Identity.getAuthorizationClient(this).authorize(request)
+            .addOnSuccessListener { authorizationResult ->
+                if (authorizationResult.hasResolution()) {
+                    val pendingIntent = authorizationResult.pendingIntent
+                    if (pendingIntent == null) {
+                        pendingGroupName = null
+                        showDriveMessage("Google Drive needs permission, but couldn't open the consent screen.")
+                    } else {
+                        driveAuthorizationLauncher.launch(
+                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                        )
+                    }
+                } else {
+                    val name = pendingGroupName ?: return@addOnSuccessListener
+                    pendingGroupName = null
+                    createGroupAndUpload(name, authorizationResult.accessToken)
+                }
+            }
+            .addOnFailureListener {
+                pendingGroupName = null
+                showDriveMessage("Couldn't authorize Google Drive. Check your connection and try again.")
+            }
+    }
+
+    private fun createGroupAndUpload(groupName: String, accessToken: String?) {
+        if (accessToken.isNullOrBlank()) {
+            showDriveMessage("Google Drive didn't provide access. No group was created.")
+            return
+        }
+        val ownerUid = FirebaseAuth.getInstance().currentUser?.uid
+        if (ownerUid == null) {
+            showDriveMessage("Please sign in again before creating a group.")
+            return
+        }
+
+        try {
+            database.createGroup(groupName, ownerUid)
+        } catch (_: Exception) {
+            showDriveMessage("Couldn't create the group. Please try again.")
+            return
+        }
+        refreshGroups()
+        showDriveMessage("Group created. Creating its Excel file in Google Drive…")
+
+        workbookExecutor.execute {
+            val uploadError = runCatching {
+                DriveWorkbookUploader.createWorkbook(accessToken, groupName)
+            }.exceptionOrNull()
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (uploadError == null) {
+                    showDriveMessage("Excel file saved to your Google Drive.")
+                } else {
+                    showDriveMessage("Group created, but its Excel file couldn't be saved. Check that Drive API is enabled and try again.")
+                }
+            }
+        }
+    }
+
+    private fun showDriveMessage(message: String) {
+        if (!isFinishing && !isDestroyed) {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
@@ -268,4 +431,9 @@ class MainActivity : AppCompatActivity() {
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(left), dp(top), dp(right), dp(bottom))
         }
+
+    private companion object {
+        const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        const val GOOGLE_ACCOUNT_TYPE = "com.google"
+    }
 }

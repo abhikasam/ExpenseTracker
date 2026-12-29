@@ -46,6 +46,7 @@ class GroupExpensesActivity : AppCompatActivity() {
     private lateinit var payerInput: Spinner
     private lateinit var membersContainer: LinearLayout
     private var members: List<GroupMember> = emptyList()
+    private var activePayerMembers: List<GroupMember> = emptyList()
     private var memberNames: Map<Long, String> = emptyMap()
     private lateinit var summaryText: TextView
     private lateinit var summaryPeriod: TextView
@@ -111,12 +112,6 @@ class GroupExpensesActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        brand.addView(label(if (isPersonalGroup) "PERSONAL GROUP" else "GROUP EXPENSES", 12f, muted, true))
-        brand.addView(label(groupName, 27f, ink, true).apply {
-            setPadding(0, dp(3), 0, 0)
-        })
-        topRow.addView(brand, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         topRow.addView(TextView(this).apply {
             text = "‹"
             textSize = 30f
@@ -126,6 +121,13 @@ class GroupExpensesActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             contentDescription = "Back to groups"
             setOnClickListener { finish() }
+        })
+        topRow.addView(label(groupName, 24f, ink, true), LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f
+        ).apply {
+            marginStart = dp(14)
         })
         content.addView(topRow, margins(bottom = 22))
 
@@ -210,6 +212,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             setPadding(dp(13), dp(3), dp(13), dp(3))
         }
         formCard.addView(categoryInput, margins(bottom = 10))
+        formCard.addView(label("Paid by", 12f, muted, true), margins(bottom = 4))
         payerInput = Spinner(this).apply {
             background = rounded(Color.rgb(247, 249, 247), 14, line)
             setPadding(dp(13), dp(3), dp(13), dp(3))
@@ -249,6 +252,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         members = database.getMembers(groupId)
         memberNames = database.getMemberNames(groupId)
         val activeMembers = members.filter { it.isActive }
+        activePayerMembers = activeMembers
         membersContainer.removeAllViews()
         if (members.isEmpty()) {
             membersContainer.addView(label("Add people to track who paid.", 13f, muted, false))
@@ -307,7 +311,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             payerInput.adapter = ArrayAdapter(
                 this,
                 android.R.layout.simple_spinner_dropdown_item,
-                activeMembers.map { it.name }
+                activePayerMembers.map { it.name }
             )
         }
     }
@@ -414,12 +418,8 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     private fun showAddMemberDialog() {
         if (isPersonalGroup) return
-        val firstNameInput = input(
-            "First name",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-        )
-        val lastNameInput = input(
-            "Last name",
+        val nicknameInput = input(
+            "Nickname (optional)",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
         )
         val emailInput = input(
@@ -429,8 +429,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
-            addView(firstNameInput, margins(bottom = 8))
-            addView(lastNameInput, margins(bottom = 8))
+            addView(nicknameInput, margins(bottom = 8))
             addView(emailInput, matchWrap())
         }
         val dialog = AlertDialog.Builder(this)
@@ -442,22 +441,21 @@ class GroupExpensesActivity : AppCompatActivity() {
         dialog.setOnShowListener {
             val inviteButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             inviteButton.setOnClickListener {
-                val firstName = firstNameInput.text.toString().trim()
-                val lastName = lastNameInput.text.toString().trim()
                 val email = emailInput.text.toString().trim()
+                val enteredNickname = nicknameInput.text.toString().trim()
+                val nickname = enteredNickname.ifBlank { email.substringBefore('@') }
                 when {
-                    firstName.isBlank() -> firstNameInput.error = "Enter the person's first name"
-                    lastName.isBlank() -> lastNameInput.error = "Enter the person's last name"
                     !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
                         emailInput.error = "Enter a valid email address"
+                    nickname.length > 80 ->
+                        nicknameInput.error = "Nickname must be 80 characters or fewer"
                     database.hasMemberEmail(groupId, email) ->
                         emailInput.error = "This email is already in the group"
                     else -> {
                         inviteButton.isEnabled = false
                         val inviteData = mapOf(
                             "to" to email,
-                            "firstName" to firstName,
-                            "lastName" to lastName,
+                            "nickname" to nickname,
                             "groupName" to groupName
                         )
                         FirebaseFunctions.getInstance().apply {
@@ -467,13 +465,12 @@ class GroupExpensesActivity : AppCompatActivity() {
                         }.getHttpsCallable("sendGroupInvitation")
                             .call(inviteData)
                             .addOnSuccessListener {
-                                val fullName = "$firstName $lastName"
-                                if (database.addMember(groupId, email, fullName)) {
+                                if (database.addMember(groupId, email, nickname)) {
                                     refreshMembers()
                                     dialog.dismiss()
                                     Toast.makeText(
                                         this,
-                                        "Invitation sent to $fullName",
+                                        "Invitation sent to $nickname",
                                         Toast.LENGTH_LONG
                                     ).show()
                                 } else {
@@ -520,7 +517,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             amountInput.error = "Enter an amount greater than zero"
             return
         }
-        val payer = members.filter { it.isActive }.getOrNull(payerInput.selectedItemPosition) ?: return
+        val payer = activePayerMembers.getOrNull(payerInput.selectedItemPosition) ?: return
         database.insert(
             groupId,
             payer.id,
