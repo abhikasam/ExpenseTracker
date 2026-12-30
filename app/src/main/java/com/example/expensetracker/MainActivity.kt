@@ -315,10 +315,25 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
         }
-        amount.addView(label("₹${formatAmount(group.monthlyTotal)}", 14f, ink, true))
-        amount.addView(label("all time", 11f, muted, false).apply {
-            setPadding(0, dp(3), 0, 0)
-        })
+        amount.addView(
+            label("₹${formatAmount(group.monthlyTotal)}", 14f, ink, true).apply {
+                gravity = Gravity.END
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.END }
+        )
+        amount.addView(
+            label("all time", 11f, muted, false).apply {
+                gravity = Gravity.END
+                setPadding(0, dp(3), 0, 0)
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.END }
+        )
         row.addView(amount)
         row.setOnClickListener {
             startActivity(Intent(this, GroupExpensesActivity::class.java)

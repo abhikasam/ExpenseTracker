@@ -9,6 +9,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -28,6 +29,10 @@ class AllExpensesActivity : AppCompatActivity() {
     private var groupId: String = ""
     private var groupName: String = ""
     private var currentGroup: ExpenseGroup? = null
+    private var allMembers: List<GroupMember> = emptyList()
+    private var allExpenses: List<Expense> = emptyList()
+    private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
+    private lateinit var filterBar: ExpenseDateFilter.FilterBarController
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var subtitleText: TextView
     private lateinit var listContainer: LinearLayout
@@ -45,6 +50,7 @@ class AllExpensesActivity : AppCompatActivity() {
         repository = FirestoreExpenseRepository(this)
         groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
         groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
+        activeFilter = ExpenseDateFilter.fromIntent(intent)
         if (groupId.isBlank()) {
             finish()
             return
@@ -126,7 +132,15 @@ class AllExpensesActivity : AppCompatActivity() {
         ).apply {
             marginStart = dp(14)
         })
-        content.addView(topRow, margins(bottom = 20))
+        content.addView(topRow, margins(bottom = 14))
+
+        val filterContainer = FrameLayout(this)
+        filterBar = ExpenseDateFilter.FilterBarController(filterContainer, this) { picked ->
+            activeFilter = picked
+            renderTransactions(allMembers, allExpenses)
+        }
+        filterBar.render(activeFilter)
+        content.addView(filterContainer, margins(bottom = 14))
 
         listContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -172,12 +186,23 @@ class AllExpensesActivity : AppCompatActivity() {
     }
 
     private fun renderTransactions(members: List<GroupMember>, expenses: List<Expense>) {
+        allMembers = members
+        allExpenses = expenses
+        if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
+            activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&
+            ExpenseDateFilter.filterExpenses(expenses, activeFilter).isEmpty()
+        ) {
+            activeFilter = ExpenseDateFilter.Filter()
+        }
+        filterBar.render(activeFilter, expenses)
+        val filtered = ExpenseDateFilter.filterExpenses(expenses, activeFilter)
         val memberNames = members.associate { member ->
             member.id to ExpenseRowUi.displayMemberName(currentGroup, member)
         }
-        val displayItems = ExpenseRowUi.groupExpensesForDisplay(expenses)
+        val displayItems = ExpenseRowUi.groupExpensesForDisplay(filtered)
         val countLabel = if (displayItems.size == 1) "1 transaction" else "${displayItems.size} transactions"
-        subtitleText.text = listOf(groupName.ifBlank { null }, countLabel)
+        val periodLabel = activeFilter.displayLabel()
+        subtitleText.text = listOf(groupName.ifBlank { null }, periodLabel, countLabel)
             .filterNotNull()
             .joinToString(" · ")
 

@@ -18,6 +18,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -44,6 +45,8 @@ class GroupExpensesActivity : AppCompatActivity() {
     private lateinit var membersContainer: LinearLayout
     private var members: List<GroupMember> = emptyList()
     private var allExpenses: List<Expense> = emptyList()
+    private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
+    private lateinit var filterBar: ExpenseDateFilter.FilterBarController
     private var memberNames: Map<String, String> = emptyMap()
     private val exportExecutor = Executors.newSingleThreadExecutor()
     private var pendingExportFileName: String = ""
@@ -366,8 +369,16 @@ class GroupExpensesActivity : AppCompatActivity() {
             setPadding(0, dp(11), 0, dp(4))
         }
         hero.addView(summaryText)
-        hero.addView(label("All recorded expenses", 14f, Color.rgb(210, 228, 215), false))
-        content.addView(hero, margins(bottom = 14))
+        hero.addView(label("Recorded expenses for selected period", 14f, Color.rgb(210, 228, 215), false))
+        content.addView(hero, margins(bottom = 12))
+
+        val filterContainer = FrameLayout(this)
+        filterBar = ExpenseDateFilter.FilterBarController(filterContainer, this) { picked ->
+            activeFilter = picked
+            renderDetails(members, allExpenses)
+        }
+        filterBar.render(activeFilter)
+        content.addView(filterContainer, margins(bottom = 14))
 
         val peopleCard = card()
         val peopleHeading = LinearLayout(this).apply {
@@ -420,6 +431,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                     Intent(this@GroupExpensesActivity, CategoryBreakdownActivity::class.java)
                         .putExtra(CategoryBreakdownActivity.EXTRA_GROUP_ID, groupId)
                         .putExtra(CategoryBreakdownActivity.EXTRA_GROUP_NAME, groupName)
+                        .let { activeFilter.putIntoIntent(it) }
                 )
             }
         }
@@ -516,7 +528,10 @@ class GroupExpensesActivity : AppCompatActivity() {
                         setOnClickListener { showEditMemberDialog(member) }
                     }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(6) })
                 }
-                row.addView(label("₹${formatAmount(member.contribution)}", 14f, ink, true))
+                val paidForPeriod = expenses.sumOf { exp ->
+                    exp.resolvedPayers.filter { it.memberId == member.id }.sumOf { it.amount }
+                }
+                row.addView(label("₹${formatAmount(paidForPeriod)}", 14f, ink, true))
                 row.isClickable = true
                 row.isFocusable = true
                 row.setOnClickListener {
@@ -863,15 +878,16 @@ class GroupExpensesActivity : AppCompatActivity() {
     }
 
     private fun promptExcelExport() {
-        val displayCount = ExpenseRowUi.groupExpensesForDisplay(allExpenses).size
+        val scoped = ExpenseDateFilter.filterExpenses(allExpenses, activeFilter)
+        val displayCount = ExpenseRowUi.groupExpensesForDisplay(scoped).size
         if (displayCount == 0) {
-            Toast.makeText(this, "No expenses to download yet.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No expenses to download for ${activeFilter.displayLabel()}.", Toast.LENGTH_SHORT).show()
             return
         }
         val txLabel = if (displayCount == 1) "1 expense" else "$displayCount expenses"
         AlertDialog.Builder(this)
             .setTitle("Download Excel report?")
-            .setMessage("Do you want to download $txLabel from $groupName as a formatted Excel (.xlsx) file?")
+            .setMessage("Do you want to download $txLabel from $groupName (${activeFilter.displayLabel()}) as a formatted Excel (.xlsx) file?")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Download") { _, _ -> startExcelExport() }
             .show()
@@ -880,8 +896,13 @@ class GroupExpensesActivity : AppCompatActivity() {
     private fun startExcelExport() {
         val snapshotGroup = currentGroup
         val snapshotGroupName = groupName
-        val snapshotMembers = members.toList()
-        val snapshotExpenses = allExpenses.toList()
+        val snapshotExpenses = ExpenseDateFilter.filterExpenses(allExpenses, activeFilter).toList()
+        val snapshotMembers = members.map { member ->
+            val paid = snapshotExpenses.sumOf { exp ->
+                exp.resolvedPayers.filter { it.memberId == member.id }.sumOf { it.amount }
+            }
+            member.copy(contribution = paid)
+        }
         val snapshotNames = memberNames.toMap()
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -997,12 +1018,20 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     private fun renderDetails(loadedMembers: List<GroupMember>, expenses: List<Expense>) {
         allExpenses = expenses
-        summaryText.text = "₹${formatAmount(expenses.sumOf { it.amount })}"
-        summaryPeriod.text = "All time"
+        if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
+            activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&
+            ExpenseDateFilter.filterExpenses(expenses, activeFilter).isEmpty()
+        ) {
+            activeFilter = ExpenseDateFilter.Filter()
+        }
+        val scopedExpenses = ExpenseDateFilter.filterExpenses(expenses, activeFilter)
+        summaryText.text = "₹${formatAmount(scopedExpenses.sumOf { it.amount })}"
+        summaryPeriod.text = activeFilter.displayLabel()
+        filterBar.render(activeFilter, expenses)
 
-        renderMembers(loadedMembers, expenses)
+        renderMembers(loadedMembers, scopedExpenses)
         categoryBreakdown.removeAllViews()
-        val totals = expenses.groupBy { it.category }
+        val totals = scopedExpenses.groupBy { it.category }
             .mapValues { entry -> entry.value.sumOf { it.amount } }
             .toList()
             .sortedByDescending { it.second }
@@ -1041,17 +1070,21 @@ class GroupExpensesActivity : AppCompatActivity() {
         }
 
         expenseList.removeAllViews()
-        if (expenses.isEmpty()) {
+        if (scopedExpenses.isEmpty()) {
             val empty = card().apply {
                 gravity = Gravity.CENTER
                 addView(label("Nothing here yet", 16f, ink, true))
-                addView(label("Your saved expenses will appear here.", 13f, muted, false).apply {
+                addView(label(
+                    if (activeFilter.mode == ExpenseDateFilter.Mode.ALL_TIME) "Your saved expenses will appear here."
+                    else "No expenses recorded for ${activeFilter.displayLabel()}.",
+                    13f, muted, false
+                ).apply {
                     setPadding(0, dp(5), 0, 0)
                 })
             }
             expenseList.addView(empty)
         } else {
-            val displayItems = ExpenseRowUi.groupExpensesForDisplay(expenses)
+            val displayItems = ExpenseRowUi.groupExpensesForDisplay(scopedExpenses)
             val recentItems = displayItems.take(3)
             recentItems.forEach { item ->
                 val row = ExpenseRowUi.buildTransactionRow(
@@ -1085,6 +1118,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                             Intent(this@GroupExpensesActivity, AllExpensesActivity::class.java)
                                 .putExtra(AllExpensesActivity.EXTRA_GROUP_ID, groupId)
                                 .putExtra(AllExpensesActivity.EXTRA_GROUP_NAME, groupName)
+                                .let { activeFilter.putIntoIntent(it) }
                         )
                     }
                 }

@@ -14,6 +14,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -24,8 +25,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.auth.FirebaseAuth
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 class CategoryBreakdownActivity : AppCompatActivity() {
@@ -35,8 +34,6 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         const val EXTRA_FILTER_MEMBER_ID = "expense_filter_member_id"
         const val EXTRA_FILTER_MEMBER_NAME = "expense_filter_member_name"
     }
-
-    private enum class Period { THIS_MONTH, ALL_TIME }
 
     private data class PieSlice(
         val label: String,
@@ -51,12 +48,11 @@ class CategoryBreakdownActivity : AppCompatActivity() {
     private var currentGroup: ExpenseGroup? = null
     private var allMembers: List<GroupMember> = emptyList()
     private var allExpenses: List<Expense> = emptyList()
-    private var selectedPeriod: Period = Period.ALL_TIME
+    private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
 
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var subtitleText: TextView
-    private lateinit var thisMonthTab: TextView
-    private lateinit var allTimeTab: TextView
+    private lateinit var filterBar: ExpenseDateFilter.FilterBarController
     private lateinit var chartsContainer: LinearLayout
     private var screenCreated = false
 
@@ -93,6 +89,7 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
         filterMemberId = intent.getStringExtra(EXTRA_FILTER_MEMBER_ID)?.takeIf { it.isNotBlank() }
         filterMemberName = intent.getStringExtra(EXTRA_FILTER_MEMBER_NAME)?.takeIf { it.isNotBlank() }
+        activeFilter = ExpenseDateFilter.fromIntent(intent)
         if (groupId.isBlank()) {
             finish()
             return
@@ -225,46 +222,14 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         )
         content.addView(topRow, margins(bottom = 18))
 
-        val toggle = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = rounded(Color.rgb(239, 243, 240), 12)
+        val filterContainer = FrameLayout(this)
+        filterBar = ExpenseDateFilter.FilterBarController(filterContainer, this) { picked ->
+            activeFilter = picked
+            updatePeriodTabs()
+            renderCharts()
         }
-        thisMonthTab = TextView(this).apply {
-            text = "This month"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(9), dp(8), dp(9))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                if (selectedPeriod != Period.THIS_MONTH) {
-                    selectedPeriod = Period.THIS_MONTH
-                    updatePeriodTabs()
-                    renderCharts()
-                }
-            }
-        }
-        allTimeTab = TextView(this).apply {
-            text = "All time"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(9), dp(8), dp(9))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                if (selectedPeriod != Period.ALL_TIME) {
-                    selectedPeriod = Period.ALL_TIME
-                    updatePeriodTabs()
-                    renderCharts()
-                }
-            }
-        }
-        toggle.addView(allTimeTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        toggle.addView(thisMonthTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        content.addView(toggle, margins(bottom = 18))
+        filterBar.render(activeFilter)
+        content.addView(filterContainer, margins(bottom = 18))
 
         chartsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(chartsContainer)
@@ -275,34 +240,29 @@ class CategoryBreakdownActivity : AppCompatActivity() {
     }
 
     private fun updatePeriodTabs() {
-        val isMonth = selectedPeriod == Period.THIS_MONTH
-        thisMonthTab.apply {
-            background = if (isMonth) rounded(green, 9) else null
-            setTextColor(if (isMonth) Color.WHITE else ink)
-        }
-        allTimeTab.apply {
-            background = if (!isMonth) rounded(green, 9) else null
-            setTextColor(if (!isMonth) Color.WHITE else ink)
-        }
-        val periodLabel = if (isMonth) {
-            SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date())
-        } else {
-            "All time"
-        }
-        subtitleText.text = listOfNotNull(groupName.ifBlank { null }, periodLabel).joinToString(" · ")
+        val memberFiltered = filterMemberId?.let { id ->
+            allExpenses.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
+        } ?: allExpenses
+        filterBar.render(activeFilter, memberFiltered)
+        subtitleText.text = listOfNotNull(groupName.ifBlank { null }, activeFilter.displayLabel())
+            .joinToString(" · ")
     }
 
     private fun renderCharts() {
         chartsContainer.removeAllViews()
-        val monthPrefix = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date())
         val memberFiltered = filterMemberId?.let { id ->
             allExpenses.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
         } ?: allExpenses
-        val scoped = if (selectedPeriod == Period.THIS_MONTH) {
-            memberFiltered.filter { it.date.startsWith(monthPrefix) }
-        } else {
-            memberFiltered
+        if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
+            activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&
+            ExpenseDateFilter.filterExpenses(memberFiltered, activeFilter).isEmpty()
+        ) {
+            activeFilter = ExpenseDateFilter.Filter()
+            subtitleText.text = listOfNotNull(groupName.ifBlank { null }, activeFilter.displayLabel())
+                .joinToString(" · ")
         }
+        filterBar.render(activeFilter, memberFiltered)
+        val scoped = ExpenseDateFilter.filterExpenses(memberFiltered, activeFilter)
 
         if (scoped.isEmpty()) {
             val who = filterMemberName?.let {
@@ -313,8 +273,11 @@ class CategoryBreakdownActivity : AppCompatActivity() {
                 addView(label("No spending yet", 16f, ink, true))
                 addView(
                     label(
-                        if (selectedPeriod == Period.THIS_MONTH) "No expenses recorded ${who}this month."
-                        else "Add expenses ${who.trimEnd()} to see category pie charts.",
+                        if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME) {
+                            "No expenses recorded ${who}for ${activeFilter.displayLabel()}."
+                        } else {
+                            "Add expenses ${who.trimEnd()} to see category pie charts."
+                        },
                         13f,
                         muted,
                         false
