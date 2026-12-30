@@ -1,0 +1,364 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: groups
+// Document ID: auto-generated for shared groups, or "personal_<ownerUid>" for personal groups
+// Fields:
+//   - name: string (required, 1..120 chars) - display name of the group
+//   - ownerUid: string (required, immutable) - Firebase Auth UID of the group creator
+//   - isPersonal: bool (required, immutable) - true for the user's private Personal group
+//   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
+//   - memberEmails: list<string> (required, max 100 entries) - lowercased emails of invited members
+//
+// Subcollection: groups/{groupId}/members
+// Document ID: Firebase Auth UID for the creator and claimed members, or auto-generated for pending invites
+// Fields:
+//   - name: string (required, 1..80 chars) - display name of the member
+//   - nameLower: string (required, 1..80 chars) - lowercase copy of name for uniqueness checks
+//   - email: string | null (optional, <= 254 chars, valid email format) - member's email
+//   - phone: string | null (optional, <= 24 chars) - member's phone number
+//   - userUid: string | null (optional, <= 128 chars) - Firebase Auth UID linked to this member
+//   - isActive: bool (required) - false when soft-removed (past expenses remain attributed)
+//   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
+//
+// Subcollection: groups/{groupId}/expenses
+// Document ID: auto-generated
+// Fields:
+//   - paidByMemberId: string (required, 1..128 chars) - ID of an existing doc in groups/{groupId}/members
+//   - paidByUserUid: string | null (optional, <= 128 chars) - Auth UID linked to the payer, if known
+//   - amount: number (required, > 0 and <= 1000000000) - expense amount
+//   - category: string (required, allowed enum) - expense category
+//   - subcategory: string | null (optional, 1..40 chars) - optional sub-category label
+//   - note: string (required, 0..500 chars) - optional note
+//   - date: string (required, YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]) - expense date and optional time
+//   - splitId: string | null (optional, <= 128 chars) - shared group ID for multi-payer "shared" expenses
+//   - expenseType: string | null (optional, "individual" | "shared" | "split") - expense mode
+//   - splitShares: list<map> | null (optional, <= 100 entries) - per-member owed shares for "split" expenses
+//   - splitPayers: list<map> | null (optional, <= 100 entries) - per-member paid amounts for "split" expenses
+//   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
+//   - updatedAt: timestamp (required) - last update timestamp (server time)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    function hasVerifiedEmail() {
+      return isVerifiedUser() && request.auth.token.email is string;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('ownerUid' in request.resource.data) ||
+        request.resource.data.ownerUid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('ownerUid' in request.resource.data) ||
+        request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches("^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$");
+    }
+
+    function isValidExpenseDate(dateStr) {
+      return dateStr is string &&
+        dateStr.matches("^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?)?$");
+    }
+
+    function isValidCategory(category) {
+      return category in [
+        'Food',
+        'Transport',
+        'Shopping',
+        'Bills',
+        'Health',
+        'Entertainment',
+        'Home Utilities',
+        'Other'
+      ];
+    }
+
+    function isGroupOwnerData(groupData) {
+      return isVerifiedUser() && groupData.ownerUid == request.auth.uid;
+    }
+
+    function isGroupMemberData(groupData) {
+      return isGroupOwnerData(groupData) ||
+        (groupData.isPersonal == false &&
+         hasVerifiedEmail() &&
+         request.auth.token.email.lower() in groupData.memberEmails);
+    }
+
+    function groupPath(groupId) {
+      return /databases/$(database)/documents/groups/$(groupId);
+    }
+
+    function isGroupOwnerById(groupId) {
+      return exists(groupPath(groupId)) &&
+        isGroupOwnerData(get(groupPath(groupId)).data);
+    }
+
+    function isGroupOwnerAfter(groupId) {
+      return existsAfter(groupPath(groupId)) &&
+        isGroupOwnerData(getAfter(groupPath(groupId)).data);
+    }
+
+    function isGroupMemberById(groupId) {
+      return exists(groupPath(groupId)) &&
+        isGroupMemberData(get(groupPath(groupId)).data);
+    }
+
+    // ===============================================================
+    // Domain Validators (used in BOTH create and update)
+    // ===============================================================
+
+    function isValidGroup(data) {
+      return hasOnlyAllowedFields(['name', 'ownerUid', 'isPersonal', 'createdAt', 'memberEmails']) &&
+        hasRequiredFields(['name', 'ownerUid', 'isPersonal', 'createdAt', 'memberEmails']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.isPersonal is bool &&
+        data.createdAt is timestamp &&
+        data.memberEmails is list && data.memberEmails.size() <= 100 &&
+        (data.isPersonal == false || data.memberEmails.size() == 0);
+    }
+
+    function isValidMember(data) {
+      return hasOnlyAllowedFields(['name', 'nameLower', 'email', 'phone', 'userUid', 'isActive', 'createdAt']) &&
+        hasRequiredFields(['name', 'nameLower', 'isActive', 'createdAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 80 &&
+        data.nameLower == data.name.lower() &&
+        (!('email' in data) || data.email == null || isValidEmail(data.email)) &&
+        (!('phone' in data) || data.phone == null ||
+          (data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 24)) &&
+        (!('userUid' in data) || data.userUid == null ||
+          (data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128)) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPaidByUserUid(groupId, data) {
+      let memberData = getAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(data.paidByMemberId)).data;
+      return !('paidByUserUid' in data) ||
+        data.paidByUserUid == null ||
+        (data.paidByUserUid is string &&
+          data.paidByUserUid.size() >= 1 &&
+          data.paidByUserUid.size() <= 128 &&
+          (
+            ('userUid' in memberData && memberData.userUid == data.paidByUserUid) ||
+            (data.paidByMemberId == request.auth.uid && data.paidByUserUid == request.auth.uid)
+          ));
+    }
+
+    function isValidExpense(groupId, data) {
+      return hasOnlyAllowedFields([
+          'paidByMemberId',
+          'paidByUserUid',
+          'amount',
+          'category',
+          'subcategory',
+          'note',
+          'date',
+          'splitId',
+          'expenseType',
+          'splitShares',
+          'splitPayers',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'paidByMemberId',
+          'amount',
+          'category',
+          'note',
+          'date',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.paidByMemberId is string &&
+        data.paidByMemberId.size() >= 1 &&
+        data.paidByMemberId.size() <= 128 &&
+        existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(data.paidByMemberId)) &&
+        isValidPaidByUserUid(groupId, data) &&
+        (!('splitId' in data) || data.splitId == null ||
+          (data.splitId is string && data.splitId.size() >= 1 && data.splitId.size() <= 128)) &&
+        (!('expenseType' in data) || data.expenseType == null ||
+          data.expenseType in ['individual', 'shared', 'split']) &&
+        (!('splitShares' in data) || data.splitShares == null ||
+          (data.splitShares is list && data.splitShares.size() >= 1 && data.splitShares.size() <= 100)) &&
+        (!('splitPayers' in data) || data.splitPayers == null ||
+          (data.splitPayers is list && data.splitPayers.size() >= 1 && data.splitPayers.size() <= 100)) &&
+        (!('subcategory' in data) || data.subcategory == null ||
+          (data.subcategory is string && data.subcategory.size() >= 1 && data.subcategory.size() <= 40)) &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        isValidCategory(data.category) &&
+        data.note is string && data.note.size() <= 500 &&
+        isValidExpenseDate(data.date) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collections
+    // ===============================================================
+
+    match /groups/{groupId} {
+      // Allow checking existence of the user's own personal group doc before first create.
+      allow get: if isVerifiedUser() && (
+        (resource == null && groupId == 'personal_' + request.auth.uid) ||
+        (resource != null && isGroupMemberData(resource.data))
+      );
+
+      // Split list rules so Firestore can prove each query matches its own constraint.
+      // Personal groups always enforce memberEmails.size() == 0, so the second rule only matches shared groups.
+      allow list: if isVerifiedUser() &&
+        resource.data.ownerUid == request.auth.uid;
+      allow list: if hasVerifiedEmail() &&
+        request.auth.token.email.lower() in resource.data.memberEmails;
+
+      allow create: if isVerifiedUser() &&
+        uidUnchanged() &&
+        isValidGroup(request.resource.data) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        (
+          (request.resource.data.isPersonal == true &&
+            groupId == 'personal_' + request.auth.uid &&
+            request.resource.data.memberEmails.size() == 0) ||
+          (request.resource.data.isPersonal == false &&
+            !groupId.matches('^personal_.*') &&
+            (request.resource.data.memberEmails.size() == 0 ||
+              (hasVerifiedEmail() && request.resource.data.memberEmails == [request.auth.token.email.lower()])))
+        );
+
+      allow update: if isGroupOwnerData(resource.data) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['ownerUid', 'isPersonal', 'createdAt']) &&
+        isValidGroup(request.resource.data);
+
+      allow delete: if isGroupOwnerData(resource.data) &&
+        resource.data.isPersonal == false;
+
+      match /members/{memberId} {
+        allow read: if isGroupMemberById(groupId);
+
+        allow create: if isValidMember(request.resource.data) && (
+          // Normal creation by the group owner: self member uses ownerUid, pending invites have userUid == null
+          (isGroupOwnerAfter(groupId) &&
+            request.resource.data.createdAt == request.time &&
+            (
+              (getAfter(groupPath(groupId)).data.isPersonal == true &&
+                memberId == request.auth.uid &&
+                request.resource.data.userUid == request.auth.uid &&
+                (!('email' in request.resource.data) || request.resource.data.email == null)) ||
+              (getAfter(groupPath(groupId)).data.isPersonal == false &&
+                ((memberId == request.auth.uid && request.resource.data.userUid == request.auth.uid) ||
+                 (memberId != request.auth.uid &&
+                   (!('userUid' in request.resource.data) ||
+                     request.resource.data.userUid == null ||
+                     request.resource.data.userUid == memberId) &&
+                   exists(groupPath(groupId)) &&
+                   (
+                     (!('email' in request.resource.data) || request.resource.data.email == null) ||
+                     (request.resource.data.email is string &&
+                       (!hasVerifiedEmail() || request.resource.data.email != request.auth.token.email.lower()) &&
+                       !(request.resource.data.email in get(groupPath(groupId)).data.memberEmails))
+                   ))))
+            )) ||
+          // Claiming an existing pending invite or legacy "owner" member doc to the user's real Auth UID
+          (isGroupMemberById(groupId) &&
+            memberId == request.auth.uid &&
+            request.resource.data.userUid == request.auth.uid &&
+            (
+              (get(groupPath(groupId)).data.isPersonal == false &&
+                hasVerifiedEmail() &&
+                request.resource.data.email == request.auth.token.email.lower()) ||
+              (isGroupOwnerById(groupId) &&
+                exists(/databases/$(database)/documents/groups/$(groupId)/members/owner))
+            ))
+        );
+
+        allow update: if isGroupOwnerById(groupId) &&
+          get(groupPath(groupId)).data.isPersonal == false &&
+          areImmutableFieldsUnchanged(['createdAt']) &&
+          isValidMember(request.resource.data);
+
+        allow delete: if
+          // Owner deleting a non-owner member, or deleting the whole group atomically
+          (isGroupOwnerById(groupId) &&
+            get(groupPath(groupId)).data.isPersonal == false &&
+            ((memberId != get(groupPath(groupId)).data.ownerUid && memberId != 'owner') ||
+              !existsAfter(groupPath(groupId)))) ||
+          // Owner migrating legacy "owner" member doc to members/{ownerUid}
+          (isGroupOwnerById(groupId) &&
+            memberId == 'owner' &&
+            existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))) ||
+          // Verified member deleting their old pending doc in the same batch that claims members/{uid}
+          (isGroupMemberById(groupId) &&
+            get(groupPath(groupId)).data.isPersonal == false &&
+            memberId != get(groupPath(groupId)).data.ownerUid &&
+            memberId != 'owner' &&
+            hasVerifiedEmail() &&
+            resource.data.email == request.auth.token.email.lower() &&
+            existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)));
+      }
+
+      match /expenses/{expenseId} {
+        allow read: if isGroupMemberById(groupId);
+
+        allow create: if isGroupMemberById(groupId) &&
+          isValidExpense(groupId, request.resource.data) &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+
+        allow update: if isGroupMemberById(groupId) &&
+          areImmutableFieldsUnchanged(['createdAt']) &&
+          isValidExpense(groupId, request.resource.data) &&
+          request.resource.data.updatedAt == request.time;
+
+        allow delete: if isGroupMemberById(groupId);
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

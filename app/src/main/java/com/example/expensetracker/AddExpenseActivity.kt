@@ -1,0 +1,1571 @@
+package com.example.expensetracker
+
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.firebase.auth.FirebaseAuth
+import java.util.Calendar
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+class AddExpenseActivity : AppCompatActivity() {
+    companion object {
+        const val EXTRA_GROUP_ID = "expense_group_id"
+        const val EXTRA_GROUP_NAME = "expense_group_name"
+        const val EXTRA_EXPENSE_ID = "expense_id"
+        const val EXTRA_SPLIT_ID = "expense_split_id"
+        private const val MATCH_TOLERANCE = 0.009
+        private const val PERCENT_TOLERANCE = 0.01
+    }
+
+    private enum class EntryType { INDIVIDUAL, SHARED, SPLIT }
+    private enum class SharedInputMode { AMOUNT, PERCENT }
+    private enum class SplitInputMode { EQUAL, AMOUNT, PERCENT }
+
+    private var groupId: String = ""
+    private var groupName: String = ""
+    private var editingExpenseId: String? = null
+    private var editingSplitId: String? = null
+    private var editingExpense: Expense? = null
+    private var existingSharedItems: List<Expense> = emptyList()
+    private var currentGroup: ExpenseGroup? = null
+    private var availableMembers: List<GroupMember> = emptyList()
+    private var selectedDateTime: Calendar = ExpenseDateTime.now()
+    private var selectedSubcategory: String? = null
+    private var selectedType: EntryType = EntryType.INDIVIDUAL
+    private var sharedMode: SharedInputMode = SharedInputMode.AMOUNT
+    private var splitMode: SplitInputMode = SplitInputMode.EQUAL
+    private var suppressWatcher = false
+
+    // Shared (multi-payer) inputs
+    private val sharedContributionInputs = linkedMapOf<String, EditText>()
+    private val sharedCalcLabels = linkedMapOf<String, TextView>()
+
+    // Split (one or more payers, split shares show who owes what) inputs
+    private val splitPayerInputs = linkedMapOf<String, EditText>()
+    private val splitMemberChecks = linkedMapOf<String, CheckBox>()
+    private val splitShareInputs = linkedMapOf<String, EditText>()
+    private val splitCalcLabels = linkedMapOf<String, TextView>()
+
+    private lateinit var repository: FirestoreExpenseRepository
+    private lateinit var titleText: TextView
+    private lateinit var cardTitleText: TextView
+    private lateinit var cardSubtitleText: TextView
+    private lateinit var amountLabelText: TextView
+    private lateinit var amountInput: EditText
+    private lateinit var categoryInput: Spinner
+    private lateinit var subcategorySection: LinearLayout
+    private lateinit var subcategoryGridContainer: LinearLayout
+    private lateinit var noteInput: EditText
+    private lateinit var typeToggleContainer: LinearLayout
+    private lateinit var individualTypeTab: TextView
+    private lateinit var sharedTypeTab: TextView
+    private lateinit var splitTypeTab: TextView
+    private lateinit var payerSection: LinearLayout
+    private lateinit var payerLabelText: TextView
+    private lateinit var payerInput: Spinner
+
+    private lateinit var sharedCard: LinearLayout
+    private lateinit var sharedTotalText: TextView
+    private lateinit var sharedModeHintText: TextView
+    private lateinit var sharedAmountModeBtn: TextView
+    private lateinit var sharedPercentModeBtn: TextView
+    private lateinit var sharedStatusText: TextView
+
+    private lateinit var splitPayersCard: LinearLayout
+    private lateinit var splitPayersTotalText: TextView
+    private lateinit var splitPayersStatusText: TextView
+
+    private lateinit var splitCard: LinearLayout
+    private lateinit var splitTotalText: TextView
+    private lateinit var splitModeHintText: TextView
+    private lateinit var splitEqualModeBtn: TextView
+    private lateinit var splitAmountModeBtn: TextView
+    private lateinit var splitPercentModeBtn: TextView
+    private lateinit var splitStatusText: TextView
+
+    private lateinit var saveButton: Button
+
+    private val ink = Color.rgb(32, 47, 43)
+    private val muted = Color.rgb(111, 126, 120)
+    private val green = Color.rgb(40, 92, 73)
+    private val red = Color.rgb(176, 49, 57)
+    private val canvas = Color.rgb(246, 248, 246)
+    private val line = Color.rgb(229, 235, 231)
+
+    private val isEditSharedMode: Boolean get() = !editingSplitId.isNullOrBlank()
+    private val isEditSingleMode: Boolean get() = !editingExpenseId.isNullOrBlank()
+    private val isEditMode: Boolean get() = isEditSharedMode || isEditSingleMode
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!requireVerifiedSession()) return
+        repository = FirestoreExpenseRepository(this)
+        groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
+        groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
+        editingExpenseId = intent.getStringExtra(EXTRA_EXPENSE_ID)?.takeIf { it.isNotBlank() }
+        editingSplitId = intent.getStringExtra(EXTRA_SPLIT_ID)?.takeIf { it.isNotBlank() }
+        if (groupId.isBlank()) {
+            finish()
+            return
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+        showLoadingScreen()
+        loadGroupMembers()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requireVerifiedSession()
+    }
+
+    private fun requireVerifiedSession(): Boolean {
+        if (FirebaseAuth.getInstance().currentUser?.isEmailVerified == true) return true
+        startActivity(Intent(this, AuthActivity::class.java))
+        finish()
+        return false
+    }
+
+    private fun showLoadingScreen() {
+        val loading = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(canvas)
+            addView(label("Loading…", 15f, muted, false))
+        }
+        setContentView(loading)
+    }
+
+    private fun loadGroupMembers() {
+        val currentUser = FirebaseAuth.getInstance().currentUser ?: return
+        repository.getGroupDetails(groupId) { result ->
+            if (isFinishing || isDestroyed) return@getGroupDetails
+            result.onSuccess { details ->
+                if (details == null) {
+                    Toast.makeText(this, "This group no longer exists.", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return@onSuccess
+                }
+                if (details.group.isPersonal && details.group.ownerUid != currentUser.uid) {
+                    finish()
+                    return@onSuccess
+                }
+                currentGroup = details.group
+                groupName = details.group.name
+
+                if (isEditSharedMode) {
+                    if (details.group.isPersonal) {
+                        finish()
+                        return@onSuccess
+                    }
+                    val matching = details.expenses.filter { it.splitId == editingSplitId }
+                    if (matching.isEmpty()) {
+                        Toast.makeText(this, "This shared expense no longer exists.", Toast.LENGTH_SHORT).show()
+                        finish()
+                        return@onSuccess
+                    }
+                    existingSharedItems = matching
+                    availableMembers = details.members
+                    selectedType = EntryType.SHARED
+                } else if (isEditSingleMode) {
+                    val found = details.expenses.firstOrNull { it.id == editingExpenseId }
+                    if (found == null) {
+                        Toast.makeText(this, "This expense no longer exists.", Toast.LENGTH_SHORT).show()
+                        finish()
+                        return@onSuccess
+                    }
+                    editingExpense = found
+                    availableMembers = details.members
+                    selectedType = if (!details.group.isPersonal && found.resolvedType == EXPENSE_TYPE_SPLIT) {
+                        EntryType.SPLIT
+                    } else {
+                        EntryType.INDIVIDUAL
+                    }
+                    if (selectedType == EntryType.SPLIT && found.splitShares.isNotEmpty()) {
+                        splitMode = SplitInputMode.AMOUNT
+                    }
+                } else {
+                    availableMembers = details.members
+                    selectedType = EntryType.INDIVIDUAL
+                }
+
+                if (availableMembers.isEmpty()) {
+                    Toast.makeText(this, "Add a person to this group first.", Toast.LENGTH_LONG).show()
+                    finish()
+                    return@onSuccess
+                }
+                createScreen()
+                updateTypeUi()
+                updateSharedModeUi()
+                updateSplitModeUi()
+                updateSummaries()
+            }.onFailure { error ->
+                Log.w("AddExpenseActivity", "Could not load group details", error)
+                Toast.makeText(
+                    this,
+                    error.localizedMessage ?: "Couldn't load group details.",
+                    Toast.LENGTH_LONG
+                ).show()
+                finish()
+            }
+        }
+    }
+
+    private fun createScreen() {
+        val isPersonal = currentGroup?.isPersonal == true
+        val existingSingle = editingExpense
+        val firstShared = existingSharedItems.firstOrNull()
+        val initialRef = existingSingle ?: firstShared
+        val existingSharedByMember = existingSharedItems
+            .groupBy { it.paidByMemberId }
+            .mapValues { it.value.sumOf { exp -> exp.amount } }
+        val existingSplitSharesByMember = existingSingle?.splitShares
+            ?.groupBy { it.memberId }
+            ?.mapValues { it.value.sumOf { share -> share.amount } }
+            .orEmpty()
+        val existingSplitPayersByMember = if (existingSingle?.resolvedType == EXPENSE_TYPE_SPLIT) {
+            existingSingle.resolvedPayers
+                .groupBy { it.memberId }
+                .mapValues { it.value.sumOf { payer -> payer.amount } }
+        } else {
+            emptyMap()
+        }
+        val initialTotal = when {
+            isEditSharedMode -> existingSharedItems.sumOf { it.amount }
+            existingSingle != null -> existingSingle.amount
+            else -> 0.0
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvas)
+        }
+        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(36), dp(22), dp(48))
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            content.setPadding(
+                dp(22) + insets.left,
+                dp(18) + insets.top,
+                dp(22) + insets.right,
+                dp(30) + insets.bottom
+            )
+            windowInsets
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(TextView(this).apply {
+            text = "‹"
+            textSize = 30f
+            setTextColor(green)
+            gravity = Gravity.CENTER
+            background = rounded(Color.rgb(231, 240, 234), 16)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            contentDescription = "Back to group"
+            setOnClickListener { finish() }
+        })
+        val titleStack = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleText = label(if (isEditMode) "Edit Expense" else "Add Expense", 22f, ink, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleStack.addView(titleText)
+        if (groupName.isNotBlank()) {
+            titleStack.addView(label(groupName, 13f, muted, false).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+        topRow.addView(
+            titleStack,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(14)
+            }
+        )
+        content.addView(topRow, margins(bottom = 22))
+
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (
+                    !suppressWatcher &&
+                    ::sharedStatusText.isInitialized &&
+                    ::splitPayersStatusText.isInitialized &&
+                    ::splitStatusText.isInitialized
+                ) {
+                    updateSummaries()
+                }
+            }
+        }
+
+        val formCard = card()
+        cardTitleText = label("Expense details", 19f, ink, true)
+        formCard.addView(cardTitleText)
+        cardSubtitleText = label("Keep track of the little things.", 13f, muted, false).apply {
+            setPadding(0, dp(3), 0, dp(16))
+        }
+        formCard.addView(cardSubtitleText)
+
+        amountLabelText = label("Amount (₹)", 12f, muted, true)
+        formCard.addView(amountLabelText, margins(bottom = 4))
+        amountInput = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+            if (initialTotal > 0.0) setText(formatEditableNumber(initialTotal))
+            addTextChangedListener(watcher)
+        }
+        formCard.addView(amountInput, margins(bottom = 12))
+
+        selectedSubcategory = initialRef?.subcategory?.takeIf { it.isNotBlank() }
+        formCard.addView(label("Category", 12f, muted, true), margins(bottom = 4))
+        categoryInput = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@AddExpenseActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                expenseCategories
+            )
+            initialRef?.let {
+                setSelection(expenseCategories.indexOf(it.category).coerceAtLeast(0))
+            }
+            background = rounded(Color.rgb(247, 249, 247), 14, line)
+            setPadding(dp(13), dp(3), dp(13), dp(3))
+        }
+        formCard.addView(categoryInput, margins(bottom = 12))
+
+        subcategorySection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        subcategorySection.addView(label("Sub-category (optional)", 12f, muted, true), margins(bottom = 6))
+        subcategoryGridContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        subcategorySection.addView(subcategoryGridContainer, matchWrap())
+        formCard.addView(subcategorySection, margins(bottom = 12))
+
+        renderSubcategoryChips(
+            expenseCategories.getOrElse(categoryInput.selectedItemPosition) { expenseCategories.first() }
+        )
+        categoryInput.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val category = expenseCategories.getOrElse(position) { return }
+                if (ExpenseSubcategories.findItem(category, selectedSubcategory) == null) {
+                    selectedSubcategory = null
+                }
+                renderSubcategoryChips(category)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+
+        formCard.addView(label("Note (optional)", 12f, muted, true), margins(bottom = 4))
+        noteInput = input(
+            "What was this for?",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        ).apply {
+            initialRef?.let { setText(it.note) }
+        }
+        formCard.addView(noteInput, margins(bottom = 12))
+
+        selectedDateTime = initialRef?.let { ExpenseDateTime.parseToCalendar(it.date) }
+            ?: ExpenseDateTime.now()
+        formCard.addView(label("Date & time", 12f, muted, true), margins(bottom = 4))
+        formCard.addView(ExpenseDateTime.buildPickerRow(this, selectedDateTime), margins(bottom = 4))
+        formCard.addView(
+            label("Tap to select a previous date or time.", 11f, muted, false),
+            margins(bottom = 12)
+        )
+
+        typeToggleContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (isPersonal) View.GONE else View.VISIBLE
+        }
+        typeToggleContainer.addView(label("Expense type", 12f, muted, true), margins(bottom = 5))
+        val typeToggle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = rounded(Color.rgb(239, 243, 240), 12)
+        }
+        individualTypeTab = segmentTab("Solo") { switchEntryType(EntryType.INDIVIDUAL) }
+        sharedTypeTab = segmentTab("Shared") { switchEntryType(EntryType.SHARED) }
+        splitTypeTab = segmentTab("Split") { switchEntryType(EntryType.SPLIT) }
+        typeToggle.addView(individualTypeTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        typeToggle.addView(sharedTypeTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        typeToggle.addView(splitTypeTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        typeToggleContainer.addView(typeToggle, matchWrap())
+        formCard.addView(typeToggleContainer, margins(bottom = 12))
+
+        payerSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        payerLabelText = label("Paid by", 12f, muted, true)
+        payerSection.addView(payerLabelText, margins(bottom = 4))
+        payerInput = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@AddExpenseActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                availableMembers.map { member ->
+                    ExpenseRowUi.displayMemberName(currentGroup, member)
+                }
+            )
+            val selectedIndex = if (initialRef != null) {
+                availableMembers.indexOfFirst { it.id == initialRef.paidByMemberId }
+            } else {
+                availableMembers.indexOfFirst { ExpenseRowUi.isCurrentUser(currentGroup, it) }
+            }
+            setSelection(selectedIndex.coerceAtLeast(0))
+            background = rounded(Color.rgb(247, 249, 247), 14, line)
+            setPadding(dp(13), dp(3), dp(13), dp(3))
+        }
+        payerSection.addView(payerInput, matchWrap())
+        formCard.addView(payerSection, matchWrap())
+        content.addView(formCard, margins(bottom = 14))
+
+        // --- SHARED CARD (multi-payer contributions) ---
+        sharedCard = buildSharedCard(existingSharedByMember, watcher)
+        content.addView(sharedCard, margins(bottom = 14))
+
+        // --- SPLIT CARDS (multiple payers, remaining shares show who owes what) ---
+        splitPayersCard = buildSplitPayersCard(existingSplitPayersByMember, watcher)
+        content.addView(splitPayersCard, margins(bottom = 14))
+
+        splitCard = buildSplitCard(existingSplitSharesByMember, watcher)
+        content.addView(splitCard, margins(bottom = 14))
+
+        saveButton = Button(this).apply {
+            text = "Save Expense"
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            background = rounded(green, 14)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setOnClickListener { saveEntry() }
+        }
+        content.addView(saveButton, margins(top = 2))
+
+        scroll.addView(content)
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
+    }
+
+    private fun buildSharedCard(
+        existingSharedByMember: Map<String, Double>,
+        watcher: TextWatcher
+    ): LinearLayout {
+        val cardView = card()
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headerRow.addView(
+            label("Paid by", 17f, ink, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        sharedTotalText = label("Total: ₹0.00", 14f, green, true)
+        headerRow.addView(sharedTotalText)
+        cardView.addView(headerRow, margins(bottom = 10))
+
+        val modeToggle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = rounded(Color.rgb(239, 243, 240), 12)
+        }
+        sharedAmountModeBtn = segmentTab("Amount (₹)") { switchSharedMode(SharedInputMode.AMOUNT) }
+        sharedPercentModeBtn = segmentTab("Percent (%)") { switchSharedMode(SharedInputMode.PERCENT) }
+        modeToggle.addView(sharedAmountModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        modeToggle.addView(sharedPercentModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        cardView.addView(modeToggle, margins(bottom = 8))
+
+        sharedModeHintText = label("Contributions must add up to the total amount.", 12f, muted, false)
+        cardView.addView(sharedModeHintText, margins(bottom = 14))
+
+        sharedContributionInputs.clear()
+        sharedCalcLabels.clear()
+        availableMembers.forEachIndexed { index, member ->
+            val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(38), dp(38)))
+            val nameColumn = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, dp(10), 0)
+            }
+            nameColumn.addView(label(baseName, 14f, ink, true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            val calcLabel = label("", 11f, muted, false).apply { visibility = View.GONE }
+            sharedCalcLabels[member.id] = calcLabel
+            nameColumn.addView(calcLabel)
+            row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            val field = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                gravity = Gravity.END
+                existingSharedByMember[member.id]?.takeIf { it > 0.0 }?.let {
+                    setText(formatEditableNumber(it))
+                }
+                addTextChangedListener(watcher)
+            }
+            sharedContributionInputs[member.id] = field
+            row.addView(field, LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT))
+            cardView.addView(row, margins(bottom = if (index == availableMembers.lastIndex) 14 else 10))
+        }
+
+        sharedStatusText = label("Enter a total amount above.", 13f, muted, true)
+        cardView.addView(sharedStatusText, matchWrap())
+        return cardView
+    }
+
+    private fun buildSplitPayersCard(
+        existingSplitPayersByMember: Map<String, Double>,
+        watcher: TextWatcher
+    ): LinearLayout {
+        val cardView = card()
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headerRow.addView(
+            label("Paid by", 17f, ink, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        splitPayersTotalText = label("Total: ₹0.00", 14f, green, true)
+        headerRow.addView(splitPayersTotalText)
+        cardView.addView(headerRow, margins(bottom = 6))
+
+        cardView.addView(
+            label("Enter who paid how much (must match total).", 12f, muted, false),
+            margins(bottom = 14)
+        )
+
+        splitPayerInputs.clear()
+        availableMembers.forEachIndexed { index, member ->
+            val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(38), dp(38)))
+            row.addView(
+                label(baseName, 14f, ink, true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dp(10), 0, dp(10), 0)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            val field = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                gravity = Gravity.END
+                existingSplitPayersByMember[member.id]?.takeIf { it > 0.0 }?.let {
+                    setText(formatEditableNumber(it))
+                }
+                addTextChangedListener(watcher)
+            }
+            splitPayerInputs[member.id] = field
+            row.addView(field, LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT))
+            cardView.addView(row, margins(bottom = if (index == availableMembers.lastIndex) 14 else 10))
+        }
+
+        splitPayersStatusText = label("Enter a total amount above.", 13f, muted, true)
+        cardView.addView(splitPayersStatusText, matchWrap())
+        return cardView
+    }
+
+    private fun buildSplitCard(
+        existingSplitSharesByMember: Map<String, Double>,
+        watcher: TextWatcher
+    ): LinearLayout {
+        val cardView = card()
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headerRow.addView(
+            label("Split among", 17f, ink, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        splitTotalText = label("Total: ₹0.00", 14f, green, true)
+        headerRow.addView(splitTotalText)
+        cardView.addView(headerRow, margins(bottom = 10))
+
+        val modeToggle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = rounded(Color.rgb(239, 243, 240), 12)
+        }
+        splitEqualModeBtn = segmentTab("Equal") { switchSplitMode(SplitInputMode.EQUAL) }
+        splitAmountModeBtn = segmentTab("Amount (₹)") { switchSplitMode(SplitInputMode.AMOUNT) }
+        splitPercentModeBtn = segmentTab("Percent (%)") { switchSplitMode(SplitInputMode.PERCENT) }
+        modeToggle.addView(splitEqualModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        modeToggle.addView(splitAmountModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        modeToggle.addView(splitPercentModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        cardView.addView(modeToggle, margins(bottom = 8))
+
+        splitModeHintText = label("Selected people owe an equal share of the total.", 12f, muted, false)
+        cardView.addView(splitModeHintText, margins(bottom = 14))
+
+        splitMemberChecks.clear()
+        splitShareInputs.clear()
+        splitCalcLabels.clear()
+        val hasExistingShares = existingSplitSharesByMember.isNotEmpty()
+        availableMembers.forEachIndexed { index, member ->
+            val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val check = CheckBox(this).apply {
+                buttonTintList = ColorStateList.valueOf(green)
+                isChecked = if (hasExistingShares) {
+                    (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
+                } else {
+                    true
+                }
+                setOnCheckedChangeListener { _, checked ->
+                    if (!suppressWatcher) {
+                        val field = splitShareInputs[member.id]
+                        if (!checked && field != null) {
+                            suppressWatcher = true
+                            try {
+                                field.setText("")
+                                field.error = null
+                            } finally {
+                                suppressWatcher = false
+                            }
+                        }
+                        updateSplitModeUi()
+                        updateSummaries()
+                    }
+                }
+            }
+            splitMemberChecks[member.id] = check
+            row.addView(check, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
+            row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(36), dp(36)))
+
+            val nameColumn = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(9), 0, dp(8), 0)
+            }
+            nameColumn.addView(label(baseName, 14f, ink, true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            val calcLabel = label("", 11f, muted, false).apply { visibility = View.GONE }
+            splitCalcLabels[member.id] = calcLabel
+            nameColumn.addView(calcLabel)
+            row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            val shareField = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                gravity = Gravity.END
+                existingSplitSharesByMember[member.id]?.takeIf { it > 0.0 }?.let {
+                    setText(formatEditableNumber(it))
+                }
+                addTextChangedListener(watcher)
+            }
+            splitShareInputs[member.id] = shareField
+            row.addView(shareField, LinearLayout.LayoutParams(dp(106), ViewGroup.LayoutParams.WRAP_CONTENT))
+            cardView.addView(row, margins(bottom = if (index == availableMembers.lastIndex) 14 else 10))
+        }
+
+        splitStatusText = label("Select members to split among.", 13f, muted, true)
+        cardView.addView(splitStatusText, matchWrap())
+        return cardView
+    }
+
+    private fun switchEntryType(target: EntryType) {
+        if (selectedType == target) return
+        val total = amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0
+        if (target == EntryType.SHARED && isEditSingleMode && editingExpense != null) {
+            val anyFilled = sharedContributionInputs.values.any { it.text.toString().isNotBlank() }
+            if (!anyFilled && total > 0.0) {
+                suppressWatcher = true
+                try {
+                    sharedContributionInputs[editingExpense!!.paidByMemberId]?.setText(formatEditableNumber(total))
+                } finally {
+                    suppressWatcher = false
+                }
+            }
+        }
+        if (target == EntryType.SPLIT) {
+            val anyFilled = splitPayerInputs.values.any { it.text.toString().isNotBlank() }
+            if (!anyFilled && total > 0.0) {
+                val defaultPayerId = editingExpense?.paidByMemberId
+                    ?: availableMembers.getOrNull(payerInput.selectedItemPosition)?.id
+                if (defaultPayerId != null) {
+                    suppressWatcher = true
+                    try {
+                        splitPayerInputs[defaultPayerId]?.setText(formatEditableNumber(total))
+                    } finally {
+                        suppressWatcher = false
+                    }
+                }
+            }
+        }
+        selectedType = target
+        updateTypeUi()
+        updateSharedModeUi()
+        updateSplitModeUi()
+        updateSummaries()
+    }
+
+    private fun updateTypeUi() {
+        val isPersonal = currentGroup?.isPersonal == true
+        val effectiveType = if (isPersonal) EntryType.INDIVIDUAL else selectedType
+
+        fun styleTab(tab: TextView, active: Boolean) {
+            tab.background = if (active) rounded(green, 9) else null
+            tab.setTextColor(if (active) Color.WHITE else ink)
+        }
+        styleTab(individualTypeTab, effectiveType == EntryType.INDIVIDUAL)
+        styleTab(sharedTypeTab, effectiveType == EntryType.SHARED)
+        styleTab(splitTypeTab, effectiveType == EntryType.SPLIT)
+
+        val showSinglePayer = effectiveType == EntryType.INDIVIDUAL
+        payerSection.visibility = if (showSinglePayer) View.VISIBLE else View.GONE
+        (typeToggleContainer.layoutParams as? LinearLayout.LayoutParams)?.let { params ->
+            params.bottomMargin = if (showSinglePayer) dp(12) else 0
+            typeToggleContainer.layoutParams = params
+        }
+        payerLabelText.text = "Paid by"
+
+        sharedCard.visibility = if (effectiveType == EntryType.SHARED) View.VISIBLE else View.GONE
+        splitPayersCard.visibility = if (effectiveType == EntryType.SPLIT) View.VISIBLE else View.GONE
+        splitCard.visibility = if (effectiveType == EntryType.SPLIT) View.VISIBLE else View.GONE
+
+        titleText.text = when {
+            isEditMode && effectiveType == EntryType.SHARED -> "Edit Shared"
+            isEditMode && effectiveType == EntryType.SPLIT -> "Edit Split"
+            isEditMode -> "Edit Expense"
+            effectiveType == EntryType.SHARED -> "Add Shared"
+            effectiveType == EntryType.SPLIT -> "Add Split"
+            else -> "Add Expense"
+        }
+        cardTitleText.text = when (effectiveType) {
+            EntryType.SHARED -> "Shared details"
+            EntryType.SPLIT -> "Split details"
+            EntryType.INDIVIDUAL -> "Expense details"
+        }
+        cardSubtitleText.text = when (effectiveType) {
+            EntryType.SHARED -> "Paid by more than one person."
+            EntryType.SPLIT -> "One or more people pay; others owe their share."
+            EntryType.INDIVIDUAL -> "Keep track of the little things."
+        }
+        amountLabelText.text = if (effectiveType == EntryType.INDIVIDUAL) "Amount (₹)" else "Total amount (₹)"
+        saveButton.text = when {
+            isEditMode && effectiveType == EntryType.SHARED -> "Update Shared"
+            isEditMode && effectiveType == EntryType.SPLIT -> "Update Split"
+            isEditMode -> "Update Expense"
+            effectiveType == EntryType.SHARED -> "Save Shared"
+            effectiveType == EntryType.SPLIT -> "Save Split"
+            else -> "Save Expense"
+        }
+    }
+
+    private fun switchSharedMode(target: SharedInputMode) {
+        if (sharedMode == target) return
+        val total = amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0
+        suppressWatcher = true
+        try {
+            sharedContributionInputs.values.forEach { field ->
+                field.error = null
+                val value = field.text.toString().trim().toDoubleOrNull()
+                if (value != null && value > 0.0 && total > 0.0) {
+                    val converted = if (target == SharedInputMode.PERCENT) {
+                        (value / total) * 100.0
+                    } else {
+                        (total * value) / 100.0
+                    }
+                    field.setText(formatEditableNumber(converted))
+                }
+            }
+            sharedMode = target
+        } finally {
+            suppressWatcher = false
+        }
+        updateSharedModeUi()
+        updateSummaries()
+    }
+
+    private fun updateSharedModeUi() {
+        val isPercent = sharedMode == SharedInputMode.PERCENT
+        sharedAmountModeBtn.background = if (!isPercent) rounded(green, 9) else null
+        sharedAmountModeBtn.setTextColor(if (!isPercent) Color.WHITE else ink)
+        sharedPercentModeBtn.background = if (isPercent) rounded(green, 9) else null
+        sharedPercentModeBtn.setTextColor(if (isPercent) Color.WHITE else ink)
+        sharedModeHintText.text = if (isPercent) {
+            "Percentages must add up to 100%."
+        } else {
+            "Contributions must add up to the total amount."
+        }
+        sharedContributionInputs.values.forEach { it.hint = if (isPercent) "0%" else "0.00" }
+        sharedCalcLabels.values.forEach { it.visibility = if (isPercent) View.VISIBLE else View.GONE }
+    }
+
+    private fun switchSplitMode(target: SplitInputMode) {
+        if (splitMode == target) return
+        val previous = splitMode
+        val total = amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0
+        val checkedMembers = availableMembers.filter { splitMemberChecks[it.id]?.isChecked == true }
+        suppressWatcher = true
+        try {
+            splitShareInputs.values.forEach { it.error = null }
+            when (target) {
+                SplitInputMode.EQUAL -> {
+                    // Shares are auto-calculated in updateSummaries()
+                }
+                SplitInputMode.AMOUNT -> {
+                    if (previous == SplitInputMode.PERCENT) {
+                        checkedMembers.forEach { m ->
+                            val pct = splitShareInputs[m.id]?.text?.toString()?.trim()?.toDoubleOrNull()
+                            if (pct != null && pct > 0.0 && total > 0.0) {
+                                splitShareInputs[m.id]?.setText(formatEditableNumber((total * pct) / 100.0))
+                            }
+                        }
+                    } else if (previous == SplitInputMode.EQUAL && total > 0.0 && checkedMembers.isNotEmpty()) {
+                        allocateEqualPaise(total, checkedMembers).forEach { (id, amt) ->
+                            splitShareInputs[id]?.setText(formatEditableNumber(amt))
+                        }
+                    }
+                }
+                SplitInputMode.PERCENT -> {
+                    if (previous == SplitInputMode.AMOUNT && total > 0.0) {
+                        checkedMembers.forEach { m ->
+                            val amt = splitShareInputs[m.id]?.text?.toString()?.trim()?.toDoubleOrNull()
+                            if (amt != null && amt > 0.0) {
+                                splitShareInputs[m.id]?.setText(formatEditableNumber((amt / total) * 100.0))
+                            }
+                        }
+                    } else if (previous == SplitInputMode.EQUAL && checkedMembers.isNotEmpty()) {
+                        val equalPct = 100.0 / checkedMembers.size
+                        checkedMembers.forEach { m ->
+                            splitShareInputs[m.id]?.setText(formatEditableNumber(equalPct))
+                        }
+                    }
+                }
+            }
+            splitMode = target
+        } finally {
+            suppressWatcher = false
+        }
+        updateSplitModeUi()
+        updateSummaries()
+    }
+
+    private fun updateSplitModeUi() {
+        fun style(tab: TextView, active: Boolean) {
+            tab.background = if (active) rounded(green, 9) else null
+            tab.setTextColor(if (active) Color.WHITE else ink)
+        }
+        style(splitEqualModeBtn, splitMode == SplitInputMode.EQUAL)
+        style(splitAmountModeBtn, splitMode == SplitInputMode.AMOUNT)
+        style(splitPercentModeBtn, splitMode == SplitInputMode.PERCENT)
+
+        splitModeHintText.text = when (splitMode) {
+            SplitInputMode.EQUAL -> "Selected people owe an equal share of the total."
+            SplitInputMode.AMOUNT -> "Shares must add up to the total amount."
+            SplitInputMode.PERCENT -> "Percentages must add up to 100%."
+        }
+
+        availableMembers.forEach { member ->
+            val checked = splitMemberChecks[member.id]?.isChecked == true
+            val field = splitShareInputs[member.id] ?: return@forEach
+            val editable = checked && splitMode != SplitInputMode.EQUAL
+            field.isEnabled = editable
+            field.alpha = if (checked) 1f else 0.45f
+            field.hint = when {
+                splitMode == SplitInputMode.PERCENT -> "0%"
+                else -> "0.00"
+            }
+            splitCalcLabels[member.id]?.visibility =
+                if (splitMode == SplitInputMode.PERCENT && checked) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun updateSummaries() {
+        val total = amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0
+        updateSharedSummary(total)
+        updateSplitPayersSummary(total)
+        updateSplitSummary(total)
+    }
+
+    private fun updateSplitPayersSummary(total: Double) {
+        splitPayersTotalText.text = "Total: ₹${formatAmount(total.coerceAtLeast(0.0))}"
+        var sum = 0.0
+        var hasInvalid = false
+        splitPayerInputs.values.forEach { field ->
+            val raw = field.text.toString().trim()
+            val value = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                hasInvalid = true; 0.0
+            }
+            if (value < 0.0) hasInvalid = true
+            sum += value.coerceAtLeast(0.0)
+        }
+        applyAmountStatus(splitPayersStatusText, total, sum, hasInvalid)
+    }
+
+    private fun updateSharedSummary(total: Double) {
+        sharedTotalText.text = "Total: ₹${formatAmount(total.coerceAtLeast(0.0))}"
+        val parsed = linkedMapOf<String, Double>()
+        var hasInvalid = false
+        sharedContributionInputs.forEach { (memberId, field) ->
+            val raw = field.text.toString().trim()
+            val value = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                hasInvalid = true; 0.0
+            }
+            if (value < 0.0) hasInvalid = true
+            parsed[memberId] = value.coerceAtLeast(0.0)
+        }
+
+        if (sharedMode == SharedInputMode.PERCENT) {
+            val pctSum = parsed.values.sum()
+            parsed.forEach { (id, pct) ->
+                val share = if (total > 0.0) (total * pct) / 100.0 else 0.0
+                sharedCalcLabels[id]?.text = "₹${formatAmount(share)}"
+            }
+            applyPercentStatus(sharedStatusText, total, pctSum, hasInvalid)
+        } else {
+            applyAmountStatus(sharedStatusText, total, parsed.values.sum(), hasInvalid)
+        }
+    }
+
+    private fun updateSplitSummary(total: Double) {
+        splitTotalText.text = "Total: ₹${formatAmount(total.coerceAtLeast(0.0))}"
+        val checkedMembers = availableMembers.filter { splitMemberChecks[it.id]?.isChecked == true }
+        if (checkedMembers.isEmpty()) {
+            splitStatusText.text = "Select at least one person to split with."
+            splitStatusText.setTextColor(red)
+            return
+        }
+
+        if (splitMode == SplitInputMode.EQUAL) {
+            suppressWatcher = true
+            try {
+                if (total > 0.0) {
+                    val shares = allocateEqualPaise(total, checkedMembers)
+                    availableMembers.forEach { m ->
+                        val amt = shares[m.id]
+                        splitShareInputs[m.id]?.setText(if (amt != null) formatEditableNumber(amt) else "")
+                    }
+                    val each = total / checkedMembers.size
+                    splitStatusText.text =
+                        "✓ ${checkedMembers.size} ${if (checkedMembers.size == 1) "person" else "people"} · ₹${formatAmount(each)} each"
+                    splitStatusText.setTextColor(green)
+                } else {
+                    availableMembers.forEach { m -> splitShareInputs[m.id]?.setText("") }
+                    splitStatusText.text = "Enter a total amount greater than zero."
+                    splitStatusText.setTextColor(muted)
+                }
+            } finally {
+                suppressWatcher = false
+            }
+            return
+        }
+
+        val parsed = linkedMapOf<String, Double>()
+        var hasInvalid = false
+        checkedMembers.forEach { member ->
+            val raw = splitShareInputs[member.id]?.text?.toString()?.trim().orEmpty()
+            val value = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                hasInvalid = true; 0.0
+            }
+            if (value < 0.0) hasInvalid = true
+            parsed[member.id] = value.coerceAtLeast(0.0)
+        }
+        if (splitMode == SplitInputMode.PERCENT) {
+            val pctSum = parsed.values.sum()
+            parsed.forEach { (id, pct) ->
+                val share = if (total > 0.0) (total * pct) / 100.0 else 0.0
+                splitCalcLabels[id]?.text = "₹${formatAmount(share)}"
+            }
+            applyPercentStatus(splitStatusText, total, pctSum, hasInvalid)
+        } else {
+            applyAmountStatus(splitStatusText, total, parsed.values.sum(), hasInvalid)
+        }
+    }
+
+    private fun applyPercentStatus(statusView: TextView, total: Double, pctSum: Double, hasInvalid: Boolean) {
+        when {
+            total <= 0.0 -> {
+                statusView.text = "Enter a total amount greater than zero."
+                statusView.setTextColor(muted)
+            }
+            hasInvalid -> {
+                statusView.text = "Enter valid non-negative percentages."
+                statusView.setTextColor(red)
+            }
+            abs(pctSum - 100.0) <= PERCENT_TOLERANCE -> {
+                statusView.text = "✓ Entered ${formatEditableNumber(pctSum)}% matches total (₹${formatAmount(total)})"
+                statusView.setTextColor(green)
+            }
+            pctSum < 100.0 -> {
+                statusView.text =
+                    "Entered ${formatEditableNumber(pctSum)}% of 100% · ${formatEditableNumber(100.0 - pctSum)}% remaining"
+                statusView.setTextColor(red)
+            }
+            else -> {
+                statusView.text =
+                    "Entered ${formatEditableNumber(pctSum)}% of 100% · ${formatEditableNumber(pctSum - 100.0)}% over"
+                statusView.setTextColor(red)
+            }
+        }
+    }
+
+    private fun applyAmountStatus(statusView: TextView, total: Double, sum: Double, hasInvalid: Boolean) {
+        when {
+            total <= 0.0 -> {
+                statusView.text = "Enter a total amount greater than zero."
+                statusView.setTextColor(muted)
+            }
+            hasInvalid -> {
+                statusView.text = "Enter valid non-negative amounts."
+                statusView.setTextColor(red)
+            }
+            abs(sum - total) <= MATCH_TOLERANCE -> {
+                statusView.text = "✓ Entered ₹${formatAmount(sum)} matches total"
+                statusView.setTextColor(green)
+            }
+            sum < total -> {
+                statusView.text =
+                    "Entered ₹${formatAmount(sum)} of ₹${formatAmount(total)} · ₹${formatAmount(total - sum)} remaining"
+                statusView.setTextColor(red)
+            }
+            else -> {
+                statusView.text =
+                    "Entered ₹${formatAmount(sum)} of ₹${formatAmount(total)} · ₹${formatAmount(sum - total)} over"
+                statusView.setTextColor(red)
+            }
+        }
+    }
+
+    private fun renderSubcategoryChips(category: String) {
+        val items = ExpenseSubcategories.itemsFor(category)
+        subcategorySection.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+        subcategoryGridContainer.removeAllViews()
+        if (items.isEmpty()) return
+        subcategoryGridContainer.addView(
+            ExpenseSubcategories.buildIconChipGrid(
+                activity = this,
+                category = category,
+                selectedSubcategory = selectedSubcategory
+            ) { picked ->
+                selectedSubcategory = picked
+                renderSubcategoryChips(category)
+            },
+            matchWrap()
+        )
+    }
+
+    private fun saveEntry() {
+        val effectiveType = if (currentGroup?.isPersonal == true) EntryType.INDIVIDUAL else selectedType
+        when (effectiveType) {
+            EntryType.INDIVIDUAL -> saveSingleExpense(EXPENSE_TYPE_INDIVIDUAL, emptyList())
+            EntryType.SHARED -> saveSharedExpense()
+            EntryType.SPLIT -> saveSplitExpense()
+        }
+    }
+
+    private fun saveSplitExpense() {
+        val total = amountInput.text.toString().trim().toDoubleOrNull()
+        if (total == null || total <= 0.0) {
+            amountInput.error = "Enter a total amount greater than zero"
+            return
+        }
+
+        val payers = mutableListOf<SplitShare>()
+        var payerSum = 0.0
+        for (member in availableMembers) {
+            val field = splitPayerInputs[member.id] ?: continue
+            val raw = field.text.toString().trim()
+            val paid = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                field.error = "Enter a valid amount"; return
+            }
+            if (paid < 0.0) {
+                field.error = "Enter a valid amount"; return
+            }
+            payerSum += paid
+            if (paid > 0.0) payers += SplitShare(member.id, paid)
+        }
+        if (payers.isEmpty() || abs(payerSum - total) > MATCH_TOLERANCE) {
+            updateSplitPayersSummary(total)
+            Toast.makeText(
+                this,
+                "Paid amounts (₹${formatAmount(payerSum)}) must match total (₹${formatAmount(total)}).",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val primaryPayerShare = payers.maxByOrNull { it.amount }!!
+        val primaryPayer = availableMembers.firstOrNull { it.id == primaryPayerShare.memberId } ?: return
+
+        val checkedMembers = availableMembers.filter { splitMemberChecks[it.id]?.isChecked == true }
+        if (checkedMembers.isEmpty()) {
+            splitStatusText.text = "Select at least one person to split with."
+            splitStatusText.setTextColor(red)
+            return
+        }
+
+        val shares: List<SplitShare> = when (splitMode) {
+            SplitInputMode.EQUAL -> {
+                allocateEqualPaise(total, checkedMembers)
+                    .map { (memberId, amt) -> SplitShare(memberId, amt) }
+                    .filter { it.amount > 0.0 }
+            }
+            SplitInputMode.PERCENT -> {
+                val nonZero = mutableListOf<Pair<GroupMember, Double>>()
+                var pctSum = 0.0
+                for (member in checkedMembers) {
+                    val field = splitShareInputs[member.id] ?: continue
+                    val raw = field.text.toString().trim()
+                    val pct = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                        field.error = "Enter a valid percentage (0–100)"; return
+                    }
+                    if (pct < 0.0 || pct > 100.0) {
+                        field.error = "Enter a valid percentage (0–100)"; return
+                    }
+                    pctSum += pct
+                    if (pct > 0.0) nonZero += member to pct
+                }
+                if (nonZero.isEmpty() || abs(pctSum - 100.0) > PERCENT_TOLERANCE) {
+                    updateSplitSummary(total)
+                    Toast.makeText(
+                        this,
+                        "Percentages (${formatEditableNumber(pctSum)}%) must add up to 100%.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                allocatePercentPaise(total, nonZero).map { (id, amt) -> SplitShare(id, amt) }
+            }
+            SplitInputMode.AMOUNT -> {
+                val list = mutableListOf<SplitShare>()
+                var sum = 0.0
+                for (member in checkedMembers) {
+                    val field = splitShareInputs[member.id] ?: continue
+                    val raw = field.text.toString().trim()
+                    val amt = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                        field.error = "Enter a valid amount"; return
+                    }
+                    if (amt < 0.0) {
+                        field.error = "Enter a valid amount"; return
+                    }
+                    sum += amt
+                    if (amt > 0.0) list += SplitShare(member.id, amt)
+                }
+                if (list.isEmpty() || abs(sum - total) > MATCH_TOLERANCE) {
+                    updateSplitSummary(total)
+                    Toast.makeText(
+                        this,
+                        "Shares (₹${formatAmount(sum)}) must match total (₹${formatAmount(total)}).",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                list
+            }
+        }
+
+        if (shares.isEmpty()) {
+            splitStatusText.text = "Enter at least one share greater than zero."
+            splitStatusText.setTextColor(red)
+            return
+        }
+        saveSingleExpense(
+            expenseType = EXPENSE_TYPE_SPLIT,
+            splitShares = shares,
+            splitPayers = payers,
+            overridePayer = primaryPayer
+        )
+    }
+
+    private fun saveSingleExpense(
+        expenseType: String,
+        splitShares: List<SplitShare>,
+        splitPayers: List<SplitShare> = emptyList(),
+        overridePayer: GroupMember? = null
+    ) {
+        val amount = amountInput.text.toString().trim().toDoubleOrNull()
+        if (amount == null || amount <= 0.0) {
+            amountInput.error = "Enter an amount greater than zero"
+            return
+        }
+        val payer = overridePayer ?: availableMembers.getOrNull(payerInput.selectedItemPosition) ?: return
+        val category = categoryInput.selectedItem.toString()
+        val note = noteInput.text.toString().trim()
+        val dateStr = ExpenseDateTime.formatForStorage(selectedDateTime)
+        val successMsg = if (expenseType == EXPENSE_TYPE_SPLIT) {
+            if (isEditMode) "Split updated" else "Split added"
+        } else {
+            if (isEditMode) "Expense updated" else "Expense added"
+        }
+        saveButton.isEnabled = false
+
+        val existing = editingExpense
+        when {
+            isEditSharedMode && existingSharedItems.isNotEmpty() -> {
+                repository.replaceSplitWithExpense(
+                    groupId = groupId,
+                    existingExpenses = existingSharedItems,
+                    paidByMemberId = payer.id,
+                    paidByUserUid = ExpenseRowUi.paidByUidFor(currentGroup, payer),
+                    amount = amount,
+                    category = category,
+                    note = note,
+                    date = dateStr,
+                    subcategory = selectedSubcategory,
+                    expenseType = expenseType,
+                    splitShares = splitShares,
+                    splitPayers = splitPayers
+                ) { result ->
+                    if (isFinishing || isDestroyed) return@replaceSplitWithExpense
+                    result.onSuccess {
+                        Toast.makeText(this, successMsg, Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { error ->
+                        saveButton.isEnabled = true
+                        Log.w("AddExpenseActivity", "Convert shared to single failed", error)
+                        Toast.makeText(this, "Couldn't update expense.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            existing != null -> {
+                repository.updateExpense(
+                    existing.copy(
+                        paidByMemberId = payer.id,
+                        paidByUserUid = ExpenseRowUi.paidByUidFor(currentGroup, payer),
+                        amount = amount,
+                        category = category,
+                        note = note,
+                        date = dateStr,
+                        subcategory = selectedSubcategory,
+                        expenseType = expenseType,
+                        splitShares = splitShares,
+                        splitPayers = splitPayers
+                    )
+                ) { result ->
+                    if (isFinishing || isDestroyed) return@updateExpense
+                    result.onSuccess {
+                        Toast.makeText(this, successMsg, Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { error ->
+                        saveButton.isEnabled = true
+                        Log.w("AddExpenseActivity", "Update expense failed", error)
+                        Toast.makeText(this, "Couldn't update expense.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            else -> {
+                repository.addExpense(
+                    groupId = groupId,
+                    paidByMemberId = payer.id,
+                    paidByUserUid = ExpenseRowUi.paidByUidFor(currentGroup, payer),
+                    amount = amount,
+                    category = category,
+                    note = note,
+                    date = dateStr,
+                    subcategory = selectedSubcategory,
+                    expenseType = expenseType,
+                    splitShares = splitShares,
+                    splitPayers = splitPayers
+                ) { result ->
+                    if (isFinishing || isDestroyed) return@addExpense
+                    result.onSuccess {
+                        Toast.makeText(this, successMsg, Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { error ->
+                        saveButton.isEnabled = true
+                        Log.w("AddExpenseActivity", "Add expense failed", error)
+                        Toast.makeText(this, "Couldn't save expense to Firestore.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun saveSharedExpense() {
+        val total = amountInput.text.toString().trim().toDoubleOrNull()
+        if (total == null || total <= 0.0) {
+            amountInput.error = "Enter a total amount greater than zero"
+            return
+        }
+
+        val contributions = mutableListOf<FirestoreExpenseRepository.SplitContribution>()
+        if (sharedMode == SharedInputMode.PERCENT) {
+            val nonZeroMembers = mutableListOf<Pair<GroupMember, Double>>()
+            var percentSum = 0.0
+            for (member in availableMembers) {
+                val field = sharedContributionInputs[member.id] ?: continue
+                val raw = field.text.toString().trim()
+                val percent = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                    field.error = "Enter a valid percentage (0–100)"; return
+                }
+                if (percent < 0.0 || percent > 100.0) {
+                    field.error = "Enter a valid percentage (0–100)"; return
+                }
+                percentSum += percent
+                if (percent > 0.0) nonZeroMembers += member to percent
+            }
+            if (nonZeroMembers.isEmpty() || abs(percentSum - 100.0) > PERCENT_TOLERANCE) {
+                updateSharedSummary(total)
+                Toast.makeText(
+                    this,
+                    "Percentages (${formatEditableNumber(percentSum)}%) must add up to 100%.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            allocatePercentPaise(total, nonZeroMembers).forEach { (memberId, shareAmount) ->
+                val member = availableMembers.firstOrNull { it.id == memberId } ?: return@forEach
+                if (shareAmount > 0.0) {
+                    contributions += FirestoreExpenseRepository.SplitContribution(
+                        memberId = member.id,
+                        userUid = ExpenseRowUi.paidByUidFor(currentGroup, member),
+                        amount = shareAmount
+                    )
+                }
+            }
+        } else {
+            var sum = 0.0
+            for (member in availableMembers) {
+                val field = sharedContributionInputs[member.id] ?: continue
+                val raw = field.text.toString().trim()
+                val amount = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                    field.error = "Enter a valid amount"; return
+                }
+                if (amount < 0.0) {
+                    field.error = "Enter a valid amount"; return
+                }
+                sum += amount
+                if (amount > 0.0) {
+                    contributions += FirestoreExpenseRepository.SplitContribution(
+                        memberId = member.id,
+                        userUid = ExpenseRowUi.paidByUidFor(currentGroup, member),
+                        amount = amount
+                    )
+                }
+            }
+            if (contributions.isEmpty() || abs(sum - total) > MATCH_TOLERANCE) {
+                updateSharedSummary(total)
+                Toast.makeText(
+                    this,
+                    "Contributions (₹${formatAmount(sum)}) must match total (₹${formatAmount(total)}).",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+        }
+
+        if (contributions.isEmpty()) {
+            sharedStatusText.text = "Enter at least one contribution."
+            sharedStatusText.setTextColor(red)
+            return
+        }
+
+        val category = categoryInput.selectedItem.toString()
+        val note = noteInput.text.toString().trim()
+        val dateStr = ExpenseDateTime.formatForStorage(selectedDateTime)
+        saveButton.isEnabled = false
+
+        val splitId = editingSplitId
+        val singleExisting = editingExpense
+        when {
+            splitId != null && existingSharedItems.isNotEmpty() -> {
+                repository.updateSplitExpenses(
+                    groupId = groupId,
+                    splitId = splitId,
+                    existingExpenses = existingSharedItems,
+                    contributions = contributions,
+                    category = category,
+                    note = note,
+                    date = dateStr,
+                    subcategory = selectedSubcategory
+                ) { result ->
+                    if (isFinishing || isDestroyed) return@updateSplitExpenses
+                    result.onSuccess {
+                        Toast.makeText(this, "Shared expense updated", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { error ->
+                        saveButton.isEnabled = true
+                        Log.w("AddExpenseActivity", "Update shared expense failed", error)
+                        Toast.makeText(this, "Couldn't update shared expense.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            singleExisting != null -> {
+                repository.updateSplitExpenses(
+                    groupId = groupId,
+                    splitId = UUID.randomUUID().toString(),
+                    existingExpenses = listOf(singleExisting),
+                    contributions = contributions,
+                    category = category,
+                    note = note,
+                    date = dateStr,
+                    subcategory = selectedSubcategory
+                ) { result ->
+                    if (isFinishing || isDestroyed) return@updateSplitExpenses
+                    result.onSuccess {
+                        Toast.makeText(this, "Shared expense updated", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { error ->
+                        saveButton.isEnabled = true
+                        Log.w("AddExpenseActivity", "Convert expense to shared failed", error)
+                        Toast.makeText(this, "Couldn't update shared expense.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            else -> {
+                repository.addSplitExpenses(
+                    groupId = groupId,
+                    contributions = contributions,
+                    category = category,
+                    note = note,
+                    date = dateStr,
+                    subcategory = selectedSubcategory
+                ) { result ->
+                    if (isFinishing || isDestroyed) return@addSplitExpenses
+                    result.onSuccess {
+                        Toast.makeText(this, "Shared expense added", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { error ->
+                        saveButton.isEnabled = true
+                        Log.w("AddExpenseActivity", "Add shared expense failed", error)
+                        Toast.makeText(this, "Couldn't save shared expense to Firestore.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun allocateEqualPaise(total: Double, members: List<GroupMember>): LinkedHashMap<String, Double> {
+        val result = linkedMapOf<String, Double>()
+        if (members.isEmpty() || total <= 0.0) return result
+        val totalPaise = (total * 100.0).roundToLong()
+        val base = totalPaise / members.size
+        var remainder = totalPaise % members.size
+        members.forEach { member ->
+            val paise = base + if (remainder > 0L) {
+                remainder -= 1L
+                1L
+            } else {
+                0L
+            }
+            result[member.id] = paise / 100.0
+        }
+        return result
+    }
+
+    private fun allocatePercentPaise(total: Double, membersWithPercent: List<Pair<GroupMember, Double>>): List<Pair<String, Double>> {
+        val totalPaise = (total * 100.0).roundToLong()
+        var allocated = 0L
+        return membersWithPercent.mapIndexed { index, (member, pct) ->
+            val paise = if (index == membersWithPercent.lastIndex) {
+                (totalPaise - allocated).coerceAtLeast(0L)
+            } else {
+                ((total * pct / 100.0) * 100.0).roundToLong()
+            }
+            allocated += paise
+            member.id to (paise / 100.0)
+        }
+    }
+
+    private fun segmentTab(textValue: String, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = textValue
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+    private fun memberBadge(baseName: String): TextView =
+        TextView(this).apply {
+            text = baseName.trim().take(1)
+                .uppercase(Locale.getDefault()).ifBlank { "?" }
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(green)
+            background = rounded(Color.rgb(231, 240, 234), 12)
+        }
+
+    private fun formatEditableNumber(value: Double): String {
+        val rounded = (value * 100.0).roundToLong() / 100.0
+        return if (rounded % 1.0 == 0.0) String.format(Locale.US, "%.0f", rounded)
+        else String.format(Locale.US, "%.2f", rounded)
+    }
+
+    private fun formatAmount(amount: Double): String = String.format(Locale.getDefault(), "%,.2f", amount)
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(17), dp(17), dp(17), dp(17))
+        background = rounded(Color.WHITE, 20, line)
+    }
+
+    private fun input(hintText: String, inputTypeValue: Int) = EditText(this).apply {
+        hint = hintText
+        inputType = inputTypeValue
+        isSingleLine = true
+        textSize = 15f
+        setTextColor(ink)
+        setHintTextColor(muted)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        background = rounded(Color.rgb(247, 249, 247), 14, line)
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun rounded(color: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+        stroke?.let { setStroke(dp(1), it) }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun matchWrap() =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    private fun margins(left: Int = 0, top: Int = 0, right: Int = 0, bottom: Int = 0) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(left), dp(top), dp(right), dp(bottom))
+        }
+}

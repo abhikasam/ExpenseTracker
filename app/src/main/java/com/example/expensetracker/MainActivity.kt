@@ -205,7 +205,7 @@ class MainActivity : AppCompatActivity() {
         }
         heading.addView(label("Your groups", 19f, ink, true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        heading.addView(label("MONTHLY SPEND", 10f, muted, true))
+        heading.addView(label("TOTAL SPEND", 10f, muted, true))
         content.addView(heading, margins(bottom = 12))
 
         groupList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -316,7 +316,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.END
         }
         amount.addView(label("₹${formatAmount(group.monthlyTotal)}", 14f, ink, true))
-        amount.addView(label("this month", 11f, muted, false).apply {
+        amount.addView(label("all time", 11f, muted, false).apply {
             setPadding(0, dp(3), 0, 0)
         })
         row.addView(amount)

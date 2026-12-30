@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.TextUtils
@@ -22,12 +23,12 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import com.google.firebase.auth.FirebaseAuth
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class GroupExpensesActivity : AppCompatActivity() {
     private var groupId: String = ""
@@ -42,7 +43,20 @@ class GroupExpensesActivity : AppCompatActivity() {
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var membersContainer: LinearLayout
     private var members: List<GroupMember> = emptyList()
+    private var allExpenses: List<Expense> = emptyList()
     private var memberNames: Map<String, String> = emptyMap()
+    private val exportExecutor = Executors.newSingleThreadExecutor()
+    private var pendingExportFileName: String = ""
+    private val createExcelLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+    ) { uri ->
+        if (uri != null) {
+            writeExcelToUri(uri, pendingExportFileName)
+        }
+    }
+    private lateinit var groupTitleText: TextView
     private lateinit var summaryText: TextView
     private lateinit var summaryPeriod: TextView
     private lateinit var categoryBreakdown: LinearLayout
@@ -147,6 +161,61 @@ class GroupExpensesActivity : AppCompatActivity() {
         return false
     }
 
+    private fun showEditGroupNameDialog() {
+        if (!canDeleteGroup) return
+        val nameInput = input(
+            "Group name",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        ).apply {
+            setText(groupName)
+            setSelection(text.length)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(nameInput, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Edit group name")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null)
+            .create()
+        dialog.setOnShowListener {
+            val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            saveButton.setOnClickListener {
+                val updated = nameInput.text.toString().trim()
+                when {
+                    updated.isBlank() -> nameInput.error = "Enter a group name"
+                    updated.length > 120 -> nameInput.error = "Name must be 120 characters or fewer"
+                    updated == groupName -> dialog.dismiss()
+                    else -> {
+                        saveButton.isEnabled = false
+                        repository.updateGroupName(groupId, updated) { result ->
+                            if (isFinishing || isDestroyed) return@updateGroupName
+                            result.onSuccess {
+                                groupName = updated
+                                currentGroup = currentGroup?.copy(name = updated)
+                                groupTitleText.text = updated
+                                dialog.dismiss()
+                                Toast.makeText(this, "Group name updated", Toast.LENGTH_SHORT).show()
+                            }.onFailure { error ->
+                                saveButton.isEnabled = true
+                                Log.w("GroupExpenses", "Could not rename group", error)
+                                Toast.makeText(
+                                    this,
+                                    error.localizedMessage ?: "Couldn't update group name.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
     private fun confirmDeleteGroup() {
         if (!canDeleteGroup) return
         AlertDialog.Builder(this)
@@ -193,15 +262,69 @@ class GroupExpensesActivity : AppCompatActivity() {
             contentDescription = "Back to groups"
             setOnClickListener { finish() }
         })
-        topRow.addView(label(groupName, 22f, ink, true).apply {
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            if (canDeleteGroup) {
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Edit group name"
+                setOnClickListener { showEditGroupNameDialog() }
+            }
+        }
+        groupTitleText = label(groupName, 22f, ink, true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(
-            0,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            1f
-        ).apply {
-            marginStart = dp(14)
+            maxWidth = (resources.displayMetrics.widthPixels - dp(245)).coerceAtLeast(dp(80))
+        }
+        titleRow.addView(
+            groupTitleText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        if (canDeleteGroup) {
+            titleRow.addView(
+                ImageView(this).apply {
+                    setImageDrawable(
+                        ExpenseSubcategories.iconDrawable(
+                            "M16.5,3.5A2.12,2.12 0 0,1 19.5,6.5L7,19L3,20L4,16ZM15,5L19,9",
+                            green
+                        )
+                    )
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                    marginStart = dp(6)
+                }
+            )
+        }
+        topRow.addView(
+            titleRow,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(14)
+                marginEnd = dp(4)
+            }
+        )
+        topRow.addView(ImageView(this).apply {
+            setImageDrawable(
+                ExpenseSubcategories.iconDrawable(
+                    "M12,3V15M7,10L12,15L17,10M4,17V19A2,2 0 0,0 6,21H18A2,2 0 0,0 20,19V17",
+                    green
+                )
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            background = rounded(Color.rgb(231, 240, 234), 14)
+            contentDescription = "Download Excel report"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { promptExcelExport() }
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+            marginStart = dp(8)
         })
         if (canDeleteGroup) {
             topRow.addView(TextView(this).apply {
@@ -243,7 +366,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             setPadding(0, dp(11), 0, dp(4))
         }
         hero.addView(summaryText)
-        hero.addView(label("Your expenses this month", 14f, Color.rgb(210, 228, 215), false))
+        hero.addView(label("All recorded expenses", 14f, Color.rgb(210, 228, 215), false))
         content.addView(hero, margins(bottom = 14))
 
         val peopleCard = card()
@@ -331,52 +454,6 @@ class GroupExpensesActivity : AppCompatActivity() {
         setContentView(root)
     }
 
-    private data class SplitSettlement(
-        val fromMemberId: String,
-        val toMemberId: String,
-        val amount: Double
-    )
-
-    private fun computeSplitBalances(expenses: List<Expense>): Pair<Map<String, Double>, List<SplitSettlement>> {
-        val netByMember = mutableMapOf<String, Double>()
-        expenses.forEach { expense ->
-            if (expense.resolvedType != EXPENSE_TYPE_SPLIT || expense.splitShares.isEmpty()) return@forEach
-            expense.resolvedPayers.forEach { payer ->
-                netByMember[payer.memberId] = (netByMember[payer.memberId] ?: 0.0) + payer.amount
-            }
-            expense.splitShares.forEach { share ->
-                netByMember[share.memberId] = (netByMember[share.memberId] ?: 0.0) - share.amount
-            }
-        }
-        val debtors = netByMember
-            .filter { it.value < -0.009 }
-            .map { it.key to -it.value }
-            .sortedByDescending { it.second }
-            .toMutableList()
-        val creditors = netByMember
-            .filter { it.value > 0.009 }
-            .map { it.key to it.value }
-            .sortedByDescending { it.second }
-            .toMutableList()
-
-        val settlements = mutableListOf<SplitSettlement>()
-        var dIdx = 0
-        var cIdx = 0
-        while (dIdx < debtors.size && cIdx < creditors.size) {
-            val (debtorId, debt) = debtors[dIdx]
-            val (creditorId, credit) = creditors[cIdx]
-            val transfer = minOf(debt, credit)
-            if (transfer > 0.009) {
-                settlements += SplitSettlement(debtorId, creditorId, transfer)
-            }
-            val newDebt = debt - transfer
-            val newCredit = credit - transfer
-            if (newDebt <= 0.009) dIdx++ else debtors[dIdx] = debtorId to newDebt
-            if (newCredit <= 0.009) cIdx++ else creditors[cIdx] = creditorId to newCredit
-        }
-        return netByMember to settlements
-    }
-
     private fun renderMembers(loadedMembers: List<GroupMember>, expenses: List<Expense>) {
         members = loadedMembers
         val memberNamesMap = loadedMembers.associate { member ->
@@ -386,7 +463,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         val (splitNetByMember, settlements) = if (isPersonalGroup) {
             emptyMap<String, Double>() to emptyList()
         } else {
-            computeSplitBalances(expenses)
+            ExpenseExcelExporter.computeSplitBalances(expenses)
         }
         val oweRed = Color.rgb(176, 49, 57)
 
@@ -785,15 +862,147 @@ class GroupExpensesActivity : AppCompatActivity() {
         )
     }
 
+    private fun promptExcelExport() {
+        val displayCount = ExpenseRowUi.groupExpensesForDisplay(allExpenses).size
+        if (displayCount == 0) {
+            Toast.makeText(this, "No expenses to download yet.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val txLabel = if (displayCount == 1) "1 expense" else "$displayCount expenses"
+        AlertDialog.Builder(this)
+            .setTitle("Download Excel report?")
+            .setMessage("Do you want to download $txLabel from $groupName as a formatted Excel (.xlsx) file?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Download") { _, _ -> startExcelExport() }
+            .show()
+    }
+
+    private fun startExcelExport() {
+        val snapshotGroup = currentGroup
+        val snapshotGroupName = groupName
+        val snapshotMembers = members.toList()
+        val snapshotExpenses = allExpenses.toList()
+        val snapshotNames = memberNames.toMap()
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            pendingExportFileName = ExpenseExcelExporter.suggestedFileName(snapshotGroupName)
+            createExcelLauncher.launch(pendingExportFileName)
+            return
+        }
+
+        Toast.makeText(this, "Preparing Excel report…", Toast.LENGTH_SHORT).show()
+        exportExecutor.execute {
+            val result = runCatching {
+                ExpenseExcelExporter.saveToDownloads(
+                    context = applicationContext,
+                    group = snapshotGroup,
+                    groupName = snapshotGroupName,
+                    members = snapshotMembers,
+                    expenses = snapshotExpenses,
+                    memberNames = snapshotNames
+                )
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { exported ->
+                    showExcelSavedDialog(exported.uri, exported.fileName)
+                }.onFailure { error ->
+                    Log.w("GroupExpenses", "Excel export failed", error)
+                    Toast.makeText(
+                        this,
+                        error.localizedMessage ?: "Couldn't create Excel file.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun writeExcelToUri(uri: Uri, fileName: String) {
+        val snapshotGroup = currentGroup
+        val snapshotGroupName = groupName
+        val snapshotMembers = members.toList()
+        val snapshotExpenses = allExpenses.toList()
+        val snapshotNames = memberNames.toMap()
+
+        exportExecutor.execute {
+            val result = runCatching {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    ExpenseExcelExporter.writeToOutputStream(
+                        out = out,
+                        group = snapshotGroup,
+                        groupName = snapshotGroupName,
+                        members = snapshotMembers,
+                        expenses = snapshotExpenses,
+                        memberNames = snapshotNames
+                    )
+                } ?: throw IllegalStateException("Couldn't open selected file.")
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess {
+                    showExcelSavedDialog(uri, fileName)
+                }.onFailure { error ->
+                    Log.w("GroupExpenses", "Excel export failed", error)
+                    Toast.makeText(
+                        this,
+                        error.localizedMessage ?: "Couldn't save Excel file.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showExcelSavedDialog(uri: Uri, fileName: String) {
+        val mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        AlertDialog.Builder(this)
+            .setTitle("Excel report saved")
+            .setMessage("Saved to Downloads:\n$fileName")
+            .setNegativeButton("Done", null)
+            .setNeutralButton("Share") { _, _ ->
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try {
+                    startActivity(Intent.createChooser(shareIntent, "Share Excel report"))
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(this, "No app available to share this file.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setPositiveButton("Open") { _, _ ->
+                val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try {
+                    startActivity(openIntent)
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(
+                        this,
+                        "No spreadsheet app installed. Find the file in Downloads.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .show()
+    }
+
+    override fun onDestroy() {
+        exportExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
     private fun renderDetails(loadedMembers: List<GroupMember>, expenses: List<Expense>) {
-        val month = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date())
-        val monthExpenses = expenses.filter { it.date.startsWith(month) }
-        summaryText.text = "₹${formatAmount(monthExpenses.sumOf { it.amount })}"
-        summaryPeriod.text = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date())
+        allExpenses = expenses
+        summaryText.text = "₹${formatAmount(expenses.sumOf { it.amount })}"
+        summaryPeriod.text = "All time"
 
         renderMembers(loadedMembers, expenses)
         categoryBreakdown.removeAllViews()
-        val totals = monthExpenses.groupBy { it.category }
+        val totals = expenses.groupBy { it.category }
             .mapValues { entry -> entry.value.sumOf { it.amount } }
             .toList()
             .sortedByDescending { it.second }

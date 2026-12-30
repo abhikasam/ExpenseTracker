@@ -17,3 +17,15 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Android signing keys & release build outputs
+*.jks
+*.keystore
+/app/release/
+
+# Firebase emulator logs & node_modules
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+*-debug.log
+/functions/node_modules/

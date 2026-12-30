@@ -1,0 +1,1014 @@
+package com.example.expensetracker
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.firestore
+import java.util.Date
+import java.util.Locale
+
+class FirestoreExpenseRepository(context: Context) {
+    private val db: FirebaseFirestore = FirestoreProvider.get(context.applicationContext)
+
+    fun ensurePersonalGroup(
+        ownerUid: String,
+        ownerName: String? = null,
+        onComplete: (Result<String>) -> Unit
+    ) {
+        val groupId = "$PERSONAL_GROUP_PREFIX$ownerUid"
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val displayName = resolveCreatorName(ownerName, null)
+        groupRef.get()
+            .addOnSuccessListener { snapshot ->
+                if (snapshot.exists()) {
+                    migrateLegacyPersonalOwnerMember(groupRef, ownerUid, displayName) {
+                        onComplete(Result.success(groupId))
+                    }
+                    return@addOnSuccessListener
+                }
+                val batch = db.batch()
+                batch.set(
+                    groupRef,
+                    mapOf(
+                        FIELD_GROUP_NAME to "Personal",
+                        FIELD_GROUP_OWNER_UID to ownerUid,
+                        FIELD_GROUP_IS_PERSONAL to true,
+                        FIELD_GROUP_CREATED_AT to FieldValue.serverTimestamp(),
+                        FIELD_GROUP_MEMBER_EMAILS to emptyList<String>()
+                    )
+                )
+                batch.set(
+                    groupRef.collection(COLLECTION_MEMBERS).document(ownerUid),
+                    mapOf(
+                        FIELD_MEMBER_NAME to displayName,
+                        FIELD_MEMBER_NAME_LOWER to displayName.lowercase(Locale.ROOT),
+                        FIELD_MEMBER_EMAIL to null,
+                        FIELD_MEMBER_USER_UID to ownerUid,
+                        FIELD_MEMBER_ACTIVE to true,
+                        FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit()
+                    .addOnSuccessListener { onComplete(Result.success(groupId)) }
+                    .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+            }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun createGroup(
+        name: String,
+        ownerUid: String,
+        ownerName: String? = null,
+        ownerEmail: String? = null,
+        onComplete: (Result<String>) -> Unit
+    ) {
+        val trimmedName = name.trim()
+        val normalizedOwnerEmail = ownerEmail?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        val creatorName = resolveCreatorName(ownerName, normalizedOwnerEmail)
+        val groupRef = db.collection(COLLECTION_GROUPS).document()
+        val safeGroupRef = if (groupRef.id.startsWith(PERSONAL_GROUP_PREFIX)) {
+            db.collection(COLLECTION_GROUPS).document("g_${groupRef.id}")
+        } else {
+            groupRef
+        }
+        val initialEmails = if (normalizedOwnerEmail != null) listOf(normalizedOwnerEmail) else emptyList()
+        val batch = db.batch()
+        batch.set(
+            safeGroupRef,
+            mapOf(
+                FIELD_GROUP_NAME to trimmedName,
+                FIELD_GROUP_OWNER_UID to ownerUid,
+                FIELD_GROUP_IS_PERSONAL to false,
+                FIELD_GROUP_CREATED_AT to FieldValue.serverTimestamp(),
+                FIELD_GROUP_MEMBER_EMAILS to initialEmails
+            )
+        )
+        batch.set(
+            safeGroupRef.collection(COLLECTION_MEMBERS).document(ownerUid),
+            mapOf(
+                FIELD_MEMBER_NAME to creatorName,
+                FIELD_MEMBER_NAME_LOWER to creatorName.lowercase(Locale.ROOT),
+                FIELD_MEMBER_EMAIL to normalizedOwnerEmail,
+                FIELD_MEMBER_USER_UID to ownerUid,
+                FIELD_MEMBER_ACTIVE to true,
+                FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
+            )
+        )
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(safeGroupRef.id)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun getGroups(
+        monthPrefix: String,
+        ownerUid: String,
+        email: String?,
+        onComplete: (Result<List<ExpenseGroup>>) -> Unit
+    ) {
+        val ownedTask = db.collection(COLLECTION_GROUPS)
+            .whereEqualTo(FIELD_GROUP_OWNER_UID, ownerUid)
+            .get()
+        val normalizedEmail = email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val tasks = mutableListOf(ownedTask)
+        if (normalizedEmail.isNotBlank()) {
+            tasks += db.collection(COLLECTION_GROUPS)
+                .whereArrayContains(FIELD_GROUP_MEMBER_EMAILS, normalizedEmail)
+                .get()
+        }
+
+        Tasks.whenAllSuccess<QuerySnapshot>(tasks)
+            .addOnSuccessListener { snapshots ->
+                val docsById = LinkedHashMap<String, DocumentSnapshot>()
+                snapshots.forEach { snapshot ->
+                    snapshot.documents.forEach { doc -> docsById[doc.id] = doc }
+                }
+                if (docsById.isEmpty()) {
+                    onComplete(Result.success(emptyList()))
+                    return@addOnSuccessListener
+                }
+
+                val expenseTasks = docsById.keys.map { groupId ->
+                    db.collection(COLLECTION_GROUPS)
+                        .document(groupId)
+                        .collection(COLLECTION_EXPENSES)
+                        .get()
+                }
+                Tasks.whenAllComplete(expenseTasks)
+                    .addOnSuccessListener {
+                        val groups = docsById.entries.mapIndexed { index, (_, doc) ->
+                            val expenseSnapshot = expenseTasks[index]
+                                .takeIf { it.isSuccessful }
+                                ?.result
+                            val expenseDocs = expenseSnapshot?.documents.orEmpty()
+                            val totalSpent = expenseDocs
+                                .sumOf { it.getDouble(FIELD_EXPENSE_AMOUNT) ?: 0.0 }
+                            doc.toExpenseGroup(expenseDocs.size, totalSpent)
+                        }.sortedWith(
+                            compareByDescending<ExpenseGroup> { it.isPersonal }
+                                .thenByDescending { it.createdAtMillis }
+                                .thenByDescending { it.id }
+                        )
+                        onComplete(Result.success(groups))
+                    }
+                    .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+            }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun getGroupDetails(groupId: String, onComplete: (Result<GroupDetails?>) -> Unit) {
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val groupTask = groupRef.get()
+        val membersTask = groupRef.collection(COLLECTION_MEMBERS).get()
+        val expensesTask = groupRef.collection(COLLECTION_EXPENSES).get()
+
+        Tasks.whenAllComplete(groupTask, membersTask, expensesTask)
+            .addOnSuccessListener {
+                if (!groupTask.isSuccessful) {
+                    onComplete(Result.failure(groupTask.exception ?: IllegalStateException("Couldn't load group.")))
+                    return@addOnSuccessListener
+                }
+                val groupDoc = groupTask.result
+                if (groupDoc == null || !groupDoc.exists()) {
+                    onComplete(Result.success(null))
+                    return@addOnSuccessListener
+                }
+                if (!membersTask.isSuccessful) {
+                    onComplete(Result.failure(membersTask.exception ?: IllegalStateException("Couldn't load members.")))
+                    return@addOnSuccessListener
+                }
+                if (!expensesTask.isSuccessful) {
+                    onComplete(Result.failure(expensesTask.exception ?: IllegalStateException("Couldn't load expenses.")))
+                    return@addOnSuccessListener
+                }
+
+                val expenses = expensesTask.result.documents.map { doc ->
+                    val parsedShares = parseShareList(doc.get(FIELD_EXPENSE_SPLIT_SHARES))
+                    val parsedPayers = parseShareList(doc.get(FIELD_EXPENSE_SPLIT_PAYERS))
+                    Expense(
+                        id = doc.id,
+                        groupId = groupId,
+                        paidByMemberId = doc.getString(FIELD_EXPENSE_PAID_BY_MEMBER_ID).orEmpty(),
+                        amount = doc.getDouble(FIELD_EXPENSE_AMOUNT) ?: 0.0,
+                        category = doc.getString(FIELD_EXPENSE_CATEGORY).orEmpty(),
+                        note = doc.getString(FIELD_EXPENSE_NOTE).orEmpty(),
+                        date = doc.getString(FIELD_EXPENSE_DATE).orEmpty(),
+                        paidByUserUid = doc.getString(FIELD_EXPENSE_PAID_BY_USER_UID),
+                        splitId = doc.getString(FIELD_EXPENSE_SPLIT_ID),
+                        subcategory = doc.getString(FIELD_EXPENSE_SUBCATEGORY)?.takeIf { it.isNotBlank() },
+                        expenseType = doc.getString(FIELD_EXPENSE_TYPE)?.takeIf { it.isNotBlank() },
+                        splitShares = parsedShares,
+                        splitPayers = parsedPayers,
+                        createdAtMillis = doc.getTimestamp(FIELD_EXPENSE_CREATED_AT)?.toDate()?.time ?: 0L
+                    )
+                }.sortedWith(
+                    compareByDescending<Expense> { it.date }
+                        .thenByDescending { it.createdAtMillis }
+                        .thenByDescending { it.id }
+                )
+
+                val contributionsByMember = mutableMapOf<String, Double>()
+                expenses.forEach { expense ->
+                    expense.resolvedPayers.forEach { payer ->
+                        contributionsByMember[payer.memberId] =
+                            (contributionsByMember[payer.memberId] ?: 0.0) + payer.amount
+                    }
+                }
+
+                val members = membersTask.result.documents.map { doc ->
+                    GroupMember(
+                        id = doc.id,
+                        groupId = groupId,
+                        name = doc.getString(FIELD_MEMBER_NAME).orEmpty(),
+                        email = doc.getString(FIELD_MEMBER_EMAIL)?.takeIf { it.isNotBlank() },
+                        phone = doc.getString(FIELD_MEMBER_PHONE)?.takeIf { it.isNotBlank() },
+                        contribution = contributionsByMember[doc.id] ?: 0.0,
+                        userUid = doc.getString(FIELD_MEMBER_USER_UID),
+                        createdAtMillis = doc.getTimestamp(FIELD_MEMBER_CREATED_AT)?.toDate()?.time ?: 0L
+                    )
+                }.sortedWith(
+                    compareBy<GroupMember> { it.createdAtMillis }
+                        .thenBy { it.name.lowercase(Locale.ROOT) }
+                        .thenBy { it.id }
+                )
+
+                onComplete(
+                    Result.success(
+                        GroupDetails(
+                            group = groupDoc.toExpenseGroup(expenses.size, 0.0),
+                            members = members,
+                            expenses = expenses
+                        )
+                    )
+                )
+            }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun deleteGroup(groupId: String, onComplete: (Result<Unit>) -> Unit) {
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val groupTask = groupRef.get()
+        val expensesTask = groupRef.collection(COLLECTION_EXPENSES).get()
+        val membersTask = groupRef.collection(COLLECTION_MEMBERS).get()
+
+        Tasks.whenAllComplete(groupTask, expensesTask, membersTask)
+            .addOnSuccessListener {
+                if (!groupTask.isSuccessful) {
+                    onComplete(Result.failure(groupTask.exception ?: IllegalStateException("Couldn't load group.")))
+                    return@addOnSuccessListener
+                }
+                val ownerUid = groupTask.result?.getString(FIELD_GROUP_OWNER_UID).orEmpty()
+                val expenseRefs = expensesTask.takeIf { it.isSuccessful }?.result?.documents?.map { it.reference }.orEmpty()
+                val memberDocs = membersTask.takeIf { it.isSuccessful }?.result?.documents.orEmpty()
+                val protectedIds = setOf(ownerUid, LEGACY_OWNER_MEMBER_ID)
+                val finalMemberRefs = memberDocs.filter { it.id in protectedIds }.map { it.reference }
+                val otherMemberRefs = memberDocs.filter { it.id !in protectedIds }.map { it.reference }
+
+                val preRefs = expenseRefs + otherMemberRefs
+                deleteRefsInChunks(preRefs) { preResult ->
+                    if (preResult.isFailure) {
+                        onComplete(preResult)
+                        return@deleteRefsInChunks
+                    }
+                    val finalBatch = db.batch()
+                    finalMemberRefs.forEach { finalBatch.delete(it) }
+                    finalBatch.delete(groupRef)
+                    finalBatch.commit()
+                        .addOnSuccessListener { onComplete(Result.success(Unit)) }
+                        .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+                }
+            }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun updateGroupName(
+        groupId: String,
+        newName: String,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val trimmed = newName.trim()
+        db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .update(FIELD_GROUP_NAME, trimmed)
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun addMember(
+        groupId: String,
+        fullName: String,
+        email: String? = null,
+        phone: String? = null,
+        invitedUid: String? = null,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val normalizedEmail = email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        val trimmedPhone = phone?.trim()?.takeIf { it.isNotBlank() }
+        val trimmedName = fullName.trim()
+        val nameLower = trimmedName.lowercase(Locale.ROOT)
+        val resolvedUid = invitedUid?.trim()?.takeIf { it.isNotBlank() }
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val groupTask = groupRef.get()
+        val membersTask = groupRef.collection(COLLECTION_MEMBERS).get()
+
+        Tasks.whenAllComplete(groupTask, membersTask)
+            .addOnSuccessListener {
+                if (!groupTask.isSuccessful) {
+                    onComplete(Result.failure(groupTask.exception ?: IllegalStateException("Couldn't verify group.")))
+                    return@addOnSuccessListener
+                }
+                if (!membersTask.isSuccessful) {
+                    onComplete(Result.failure(membersTask.exception ?: IllegalStateException("Couldn't verify members.")))
+                    return@addOnSuccessListener
+                }
+
+                val existingEmailsOnGroup = (groupTask.result?.get(FIELD_GROUP_MEMBER_EMAILS) as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?.map { it.trim().lowercase(Locale.ROOT) }
+                    ?.toSet()
+                    .orEmpty()
+                val existingMembers = membersTask.result?.documents.orEmpty()
+                if (resolvedUid != null && existingMembers.any { it.id == resolvedUid || it.getString(FIELD_MEMBER_USER_UID) == resolvedUid }) {
+                    onComplete(Result.failure(DuplicateMemberException("This user is already in the group.")))
+                    return@addOnSuccessListener
+                }
+                if (normalizedEmail != null) {
+                    val matchingEmailMember = existingMembers.firstOrNull {
+                        it.getString(FIELD_MEMBER_EMAIL)?.trim()?.lowercase(Locale.ROOT) == normalizedEmail
+                    }
+                    if (matchingEmailMember != null) {
+                        onComplete(Result.failure(DuplicateMemberException("This email is already in the group.")))
+                        return@addOnSuccessListener
+                    }
+                    if (normalizedEmail in existingEmailsOnGroup) {
+                        onComplete(Result.failure(DuplicateMemberException("This email is already in the group.")))
+                        return@addOnSuccessListener
+                    }
+                }
+                if (trimmedPhone != null) {
+                    val matchingPhoneMember = existingMembers.firstOrNull {
+                        it.getString(FIELD_MEMBER_PHONE)?.trim() == trimmedPhone
+                    }
+                    if (matchingPhoneMember != null) {
+                        onComplete(Result.failure(DuplicateMemberException("This phone number is already in the group.")))
+                        return@addOnSuccessListener
+                    }
+                }
+                val matchingNameMember = existingMembers.firstOrNull {
+                    it.getString(FIELD_MEMBER_NAME_LOWER) == nameLower ||
+                        it.getString(FIELD_MEMBER_NAME)?.trim()?.lowercase(Locale.ROOT) == nameLower
+                }
+                if (matchingNameMember != null) {
+                    onComplete(Result.failure(DuplicateMemberException("That name is already in this group.")))
+                    return@addOnSuccessListener
+                }
+
+                val membersRef = groupRef.collection(COLLECTION_MEMBERS)
+                val memberRef = if (resolvedUid != null) membersRef.document(resolvedUid) else membersRef.document()
+                val batch = db.batch()
+                batch.set(
+                    memberRef,
+                    mapOf(
+                        FIELD_MEMBER_NAME to trimmedName,
+                        FIELD_MEMBER_NAME_LOWER to nameLower,
+                        FIELD_MEMBER_EMAIL to normalizedEmail,
+                        FIELD_MEMBER_PHONE to trimmedPhone,
+                        FIELD_MEMBER_USER_UID to resolvedUid,
+                        FIELD_MEMBER_ACTIVE to true,
+                        FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
+                    )
+                )
+                if (normalizedEmail != null) {
+                    batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayUnion(normalizedEmail))
+                }
+                batch.commit()
+                    .addOnSuccessListener { onComplete(Result.success(Unit)) }
+                    .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+            }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    class DuplicateMemberException(message: String) : IllegalStateException(message)
+
+    fun updateMember(
+        groupId: String,
+        member: GroupMember,
+        newName: String,
+        newEmail: String?,
+        newPhone: String?,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val trimmedName = newName.trim()
+        val oldNormalizedEmail = member.email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        val normalizedEmail = newEmail?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        val trimmedPhone = newPhone?.trim()?.takeIf { it.isNotBlank() }
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val memberRef = groupRef.collection(COLLECTION_MEMBERS).document(member.id)
+        val batch = db.batch()
+        batch.update(
+            memberRef,
+            mapOf(
+                FIELD_MEMBER_NAME to trimmedName,
+                FIELD_MEMBER_NAME_LOWER to trimmedName.lowercase(Locale.ROOT),
+                FIELD_MEMBER_EMAIL to normalizedEmail,
+                FIELD_MEMBER_PHONE to trimmedPhone,
+                FIELD_MEMBER_ACTIVE to true
+            )
+        )
+        if (oldNormalizedEmail != null && oldNormalizedEmail != normalizedEmail) {
+            batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayRemove(oldNormalizedEmail))
+        }
+        if (normalizedEmail != null && oldNormalizedEmail != normalizedEmail) {
+            batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayUnion(normalizedEmail))
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+
+    fun deleteMemberPermanently(
+        groupId: String,
+        member: GroupMember,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val memberRef = groupRef.collection(COLLECTION_MEMBERS).document(member.id)
+        val batch = db.batch()
+        batch.delete(memberRef)
+        val normalizedEmail = member.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (normalizedEmail.isNotBlank()) {
+            batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayRemove(normalizedEmail))
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+
+    data class SplitContribution(
+        val memberId: String,
+        val userUid: String?,
+        val amount: Double
+    )
+
+    fun addSplitExpenses(
+        groupId: String,
+        contributions: List<SplitContribution>,
+        category: String,
+        note: String,
+        date: String,
+        subcategory: String? = null,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val validContributions = contributions.filter { it.amount > 0.0 }
+        if (validContributions.isEmpty()) {
+            onComplete(Result.failure(IllegalArgumentException("Enter at least one contribution greater than zero.")))
+            return
+        }
+        val expensesRef = db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_EXPENSES)
+        val splitId = expensesRef.document().id
+        val batch = db.batch()
+        validContributions.forEach { contribution ->
+            batch.set(
+                expensesRef.document(),
+                mapOf(
+                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to contribution.memberId,
+                    FIELD_EXPENSE_PAID_BY_USER_UID to contribution.userUid,
+                    FIELD_EXPENSE_AMOUNT to contribution.amount,
+                    FIELD_EXPENSE_CATEGORY to category,
+                    FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                    FIELD_EXPENSE_NOTE to note,
+                    FIELD_EXPENSE_DATE to date,
+                    FIELD_EXPENSE_SPLIT_ID to splitId,
+                    FIELD_EXPENSE_TYPE to EXPENSE_TYPE_SHARED,
+                    FIELD_EXPENSE_SPLIT_SHARES to null,
+                    FIELD_EXPENSE_SPLIT_PAYERS to null,
+                    FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
+                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+
+    fun updateSplitExpenses(
+        groupId: String,
+        splitId: String,
+        existingExpenses: List<Expense>,
+        contributions: List<SplitContribution>,
+        category: String,
+        note: String,
+        date: String,
+        subcategory: String? = null,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val validContributions = contributions.filter { it.amount > 0.0 }
+        if (validContributions.isEmpty()) {
+            onComplete(Result.failure(IllegalArgumentException("Enter at least one contribution greater than zero.")))
+            return
+        }
+        val expensesRef = db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_EXPENSES)
+        val remainingByMember = existingExpenses
+            .groupBy { it.paidByMemberId }
+            .mapValues { it.value.toMutableList() }
+            .toMutableMap()
+        val batch = db.batch()
+
+        validContributions.forEach { contribution ->
+            val existingList = remainingByMember[contribution.memberId]
+            val existingDoc = if (!existingList.isNullOrEmpty()) existingList.removeAt(0) else null
+            if (existingDoc != null) {
+                batch.update(
+                    expensesRef.document(existingDoc.id),
+                    mapOf(
+                        FIELD_EXPENSE_PAID_BY_MEMBER_ID to contribution.memberId,
+                        FIELD_EXPENSE_PAID_BY_USER_UID to contribution.userUid,
+                        FIELD_EXPENSE_AMOUNT to contribution.amount,
+                        FIELD_EXPENSE_CATEGORY to category,
+                        FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                        FIELD_EXPENSE_NOTE to note,
+                        FIELD_EXPENSE_DATE to date,
+                        FIELD_EXPENSE_SPLIT_ID to splitId,
+                        FIELD_EXPENSE_TYPE to EXPENSE_TYPE_SHARED,
+                        FIELD_EXPENSE_SPLIT_SHARES to null,
+                        FIELD_EXPENSE_SPLIT_PAYERS to null,
+                        FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    expensesRef.document(),
+                    mapOf(
+                        FIELD_EXPENSE_PAID_BY_MEMBER_ID to contribution.memberId,
+                        FIELD_EXPENSE_PAID_BY_USER_UID to contribution.userUid,
+                        FIELD_EXPENSE_AMOUNT to contribution.amount,
+                        FIELD_EXPENSE_CATEGORY to category,
+                        FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                        FIELD_EXPENSE_NOTE to note,
+                        FIELD_EXPENSE_DATE to date,
+                        FIELD_EXPENSE_SPLIT_ID to splitId,
+                        FIELD_EXPENSE_TYPE to EXPENSE_TYPE_SHARED,
+                        FIELD_EXPENSE_SPLIT_SHARES to null,
+                        FIELD_EXPENSE_SPLIT_PAYERS to null,
+                        FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
+                        FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+        }
+
+        remainingByMember.values.flatten().forEach { obsolete ->
+            batch.delete(expensesRef.document(obsolete.id))
+        }
+
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun replaceSplitWithExpense(
+        groupId: String,
+        existingExpenses: List<Expense>,
+        paidByMemberId: String,
+        paidByUserUid: String?,
+        amount: Double,
+        category: String,
+        note: String,
+        date: String,
+        subcategory: String? = null,
+        expenseType: String = EXPENSE_TYPE_INDIVIDUAL,
+        splitShares: List<SplitShare> = emptyList(),
+        splitPayers: List<SplitShare> = emptyList(),
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val expensesRef = db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_EXPENSES)
+        val keeper = existingExpenses.firstOrNull { it.paidByMemberId == paidByMemberId }
+            ?: existingExpenses.firstOrNull()
+        val sharesPayload = splitShares.toFirestoreShares()
+        val payersPayload = splitPayers.toFirestoreShares()
+        val batch = db.batch()
+        if (keeper != null) {
+            batch.update(
+                expensesRef.document(keeper.id),
+                mapOf(
+                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
+                    FIELD_EXPENSE_PAID_BY_USER_UID to paidByUserUid,
+                    FIELD_EXPENSE_AMOUNT to amount,
+                    FIELD_EXPENSE_CATEGORY to category,
+                    FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                    FIELD_EXPENSE_NOTE to note,
+                    FIELD_EXPENSE_DATE to date,
+                    FIELD_EXPENSE_SPLIT_ID to null,
+                    FIELD_EXPENSE_TYPE to expenseType,
+                    FIELD_EXPENSE_SPLIT_SHARES to sharesPayload,
+                    FIELD_EXPENSE_SPLIT_PAYERS to payersPayload,
+                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+                )
+            )
+            existingExpenses.filter { it.id != keeper.id }.forEach { obsolete ->
+                batch.delete(expensesRef.document(obsolete.id))
+            }
+        } else {
+            batch.set(
+                expensesRef.document(),
+                mapOf(
+                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
+                    FIELD_EXPENSE_PAID_BY_USER_UID to paidByUserUid,
+                    FIELD_EXPENSE_AMOUNT to amount,
+                    FIELD_EXPENSE_CATEGORY to category,
+                    FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                    FIELD_EXPENSE_NOTE to note,
+                    FIELD_EXPENSE_DATE to date,
+                    FIELD_EXPENSE_SPLIT_ID to null,
+                    FIELD_EXPENSE_TYPE to expenseType,
+                    FIELD_EXPENSE_SPLIT_SHARES to sharesPayload,
+                    FIELD_EXPENSE_SPLIT_PAYERS to payersPayload,
+                    FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
+                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun addExpense(
+        groupId: String,
+        paidByMemberId: String,
+        paidByUserUid: String?,
+        amount: Double,
+        category: String,
+        note: String,
+        date: String,
+        subcategory: String? = null,
+        expenseType: String = EXPENSE_TYPE_INDIVIDUAL,
+        splitShares: List<SplitShare> = emptyList(),
+        splitPayers: List<SplitShare> = emptyList(),
+        onComplete: (Result<String>) -> Unit
+    ) {
+        val expenseRef = db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_EXPENSES)
+            .document()
+        expenseRef.set(
+            mapOf(
+                FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
+                FIELD_EXPENSE_PAID_BY_USER_UID to paidByUserUid,
+                FIELD_EXPENSE_AMOUNT to amount,
+                FIELD_EXPENSE_CATEGORY to category,
+                FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                FIELD_EXPENSE_NOTE to note,
+                FIELD_EXPENSE_DATE to date,
+                FIELD_EXPENSE_TYPE to expenseType,
+                FIELD_EXPENSE_SPLIT_SHARES to splitShares.toFirestoreShares(),
+                FIELD_EXPENSE_SPLIT_PAYERS to splitPayers.toFirestoreShares(),
+                FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
+                FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+            )
+        )
+            .addOnSuccessListener { onComplete(Result.success(expenseRef.id)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun updateExpense(expense: Expense, onComplete: (Result<Unit>) -> Unit) {
+        val typeToSave = expense.resolvedType
+        db.collection(COLLECTION_GROUPS)
+            .document(expense.groupId)
+            .collection(COLLECTION_EXPENSES)
+            .document(expense.id)
+            .update(
+                mapOf(
+                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to expense.paidByMemberId,
+                    FIELD_EXPENSE_PAID_BY_USER_UID to expense.paidByUserUid,
+                    FIELD_EXPENSE_AMOUNT to expense.amount,
+                    FIELD_EXPENSE_CATEGORY to expense.category,
+                    FIELD_EXPENSE_SUBCATEGORY to expense.subcategory,
+                    FIELD_EXPENSE_NOTE to expense.note,
+                    FIELD_EXPENSE_DATE to expense.date,
+                    FIELD_EXPENSE_TYPE to typeToSave,
+                    FIELD_EXPENSE_SPLIT_SHARES to if (typeToSave == EXPENSE_TYPE_SPLIT) {
+                        expense.splitShares.toFirestoreShares()
+                    } else {
+                        null
+                    },
+                    FIELD_EXPENSE_SPLIT_PAYERS to if (typeToSave == EXPENSE_TYPE_SPLIT) {
+                        expense.splitPayers.toFirestoreShares()
+                    } else {
+                        null
+                    },
+                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+                )
+            )
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun deleteExpense(groupId: String, expenseId: String, onComplete: (Result<Unit>) -> Unit) {
+        db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_EXPENSES)
+            .document(expenseId)
+            .delete()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun deleteSplitExpenses(
+        groupId: String,
+        expenseIds: List<String>,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val expensesRef = db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_EXPENSES)
+        val batch = db.batch()
+        expenseIds.take(MAX_BATCH_SIZE).forEach { id ->
+            batch.delete(expensesRef.document(id))
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+
+    /**
+     * Migrates a pending email-invited member doc or legacy "owner" placeholder doc so its
+     * document ID is the user's real Firebase Auth UID, and updates matching expenses to use
+     * that UID as both paidByMemberId and paidByUserUid.
+     *
+     * Invokes [onComplete] with `true` when any Firestore documents were updated.
+     */
+    fun linkMemberAndExpensesToUser(
+        group: ExpenseGroup,
+        userUid: String,
+        displayName: String?,
+        email: String?,
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        onComplete: (Boolean) -> Unit
+    ) {
+        val normalizedEmail = email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        val isOwner = group.ownerUid == userUid
+        val uidMember = members.firstOrNull { it.id == userUid }
+        val emailMember = if (normalizedEmail != null) {
+            members.firstOrNull { it.id != userUid && it.email?.equals(normalizedEmail, ignoreCase = true) == true }
+        } else {
+            null
+        }
+        val legacyOwnerMember = if (isOwner) {
+            members.firstOrNull { it.id == LEGACY_OWNER_MEMBER_ID }
+        } else {
+            null
+        }
+
+        val oldMemberIdsToReplace = listOfNotNull(emailMember?.id, legacyOwnerMember?.id).toSet()
+        val needsUidDocCreate = uidMember == null && (emailMember != null || legacyOwnerMember != null)
+        val expensesNeedingUpdate = expenses.filter { expense ->
+            expense.paidByMemberId in oldMemberIdsToReplace ||
+                (expense.paidByMemberId == userUid && expense.paidByUserUid != userUid)
+        }
+
+        if (!needsUidDocCreate && oldMemberIdsToReplace.isEmpty() && expensesNeedingUpdate.isEmpty()) {
+            onComplete(false)
+            return
+        }
+
+        val groupRef = db.collection(COLLECTION_GROUPS).document(group.id)
+        val membersRef = groupRef.collection(COLLECTION_MEMBERS)
+        val expensesRef = groupRef.collection(COLLECTION_EXPENSES)
+        val batch = db.batch()
+
+        if (needsUidDocCreate) {
+            val source = emailMember ?: legacyOwnerMember!!
+            val targetName = if (emailMember != null) {
+                emailMember.name.ifBlank { resolveCreatorName(displayName, normalizedEmail) }
+            } else {
+                resolveCreatorName(displayName, normalizedEmail)
+            }
+            val targetEmail = if (group.isPersonal) null else (normalizedEmail ?: source.email)
+            val createdAtTimestamp = if (source.createdAtMillis > 0L) {
+                Timestamp(Date(source.createdAtMillis))
+            } else {
+                Timestamp.now()
+            }
+            batch.set(
+                membersRef.document(userUid),
+                mapOf(
+                    FIELD_MEMBER_NAME to targetName,
+                    FIELD_MEMBER_NAME_LOWER to targetName.lowercase(Locale.ROOT),
+                    FIELD_MEMBER_EMAIL to targetEmail,
+                    FIELD_MEMBER_PHONE to source.phone,
+                    FIELD_MEMBER_USER_UID to userUid,
+                    FIELD_MEMBER_ACTIVE to true,
+                    FIELD_MEMBER_CREATED_AT to createdAtTimestamp
+                )
+            )
+        }
+
+        expensesNeedingUpdate.take(MAX_BATCH_SIZE).forEach { expense ->
+            batch.update(
+                expensesRef.document(expense.id),
+                mapOf(
+                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to userUid,
+                    FIELD_EXPENSE_PAID_BY_USER_UID to userUid,
+                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+                )
+            )
+        }
+
+        oldMemberIdsToReplace.forEach { oldId ->
+            batch.delete(membersRef.document(oldId))
+        }
+
+        if (!group.isPersonal && isOwner && normalizedEmail != null && normalizedEmail !in group.memberEmails) {
+            batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayUnion(normalizedEmail))
+        }
+
+        batch.commit()
+            .addOnSuccessListener { onComplete(true) }
+            .addOnFailureListener { onComplete(false) }
+    }
+
+    private fun migrateLegacyPersonalOwnerMember(
+        groupRef: DocumentReference,
+        ownerUid: String,
+        displayName: String,
+        onComplete: () -> Unit
+    ) {
+        val membersRef = groupRef.collection(COLLECTION_MEMBERS)
+        val expensesRef = groupRef.collection(COLLECTION_EXPENSES)
+        val ownerDocTask = membersRef.document(ownerUid).get()
+        val legacyDocTask = membersRef.document(LEGACY_OWNER_MEMBER_ID).get()
+        val expensesTask = expensesRef.whereEqualTo(FIELD_EXPENSE_PAID_BY_MEMBER_ID, LEGACY_OWNER_MEMBER_ID).get()
+
+        Tasks.whenAllComplete(ownerDocTask, legacyDocTask, expensesTask)
+            .addOnSuccessListener {
+                val legacyDoc = legacyDocTask.takeIf { it.isSuccessful }?.result
+                if (legacyDoc == null || !legacyDoc.exists()) {
+                    onComplete()
+                    return@addOnSuccessListener
+                }
+                val batch = db.batch()
+                val ownerDocExists = ownerDocTask.takeIf { it.isSuccessful }?.result?.exists() == true
+                if (!ownerDocExists) {
+                    val createdAt = legacyDoc.getTimestamp(FIELD_MEMBER_CREATED_AT) ?: Timestamp.now()
+                    batch.set(
+                        membersRef.document(ownerUid),
+                        mapOf(
+                            FIELD_MEMBER_NAME to displayName,
+                            FIELD_MEMBER_NAME_LOWER to displayName.lowercase(Locale.ROOT),
+                            FIELD_MEMBER_EMAIL to null,
+                            FIELD_MEMBER_USER_UID to ownerUid,
+                            FIELD_MEMBER_ACTIVE to true,
+                            FIELD_MEMBER_CREATED_AT to createdAt
+                        )
+                    )
+                }
+                val expenses = expensesTask.takeIf { it.isSuccessful }?.result?.documents.orEmpty()
+                expenses.take(MAX_BATCH_SIZE).forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            FIELD_EXPENSE_PAID_BY_MEMBER_ID to ownerUid,
+                            FIELD_EXPENSE_PAID_BY_USER_UID to ownerUid,
+                            FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.delete(membersRef.document(LEGACY_OWNER_MEMBER_ID))
+                batch.commit().addOnCompleteListener { onComplete() }
+            }
+            .addOnFailureListener { onComplete() }
+    }
+
+    private fun resolveCreatorName(displayName: String?, email: String?): String =
+        displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: email?.substringBefore('@')?.trim()?.takeIf { it.isNotBlank() }
+            ?: "You"
+
+    private fun deleteRefsInChunks(
+        refs: List<DocumentReference>,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        if (refs.isEmpty()) {
+            onComplete(Result.success(Unit))
+            return
+        }
+        val chunk = refs.take(MAX_BATCH_SIZE)
+        val remaining = refs.drop(MAX_BATCH_SIZE)
+        val batch = db.batch()
+        chunk.forEach { batch.delete(it) }
+        batch.commit()
+            .addOnSuccessListener { deleteRefsInChunks(remaining, onComplete) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    private fun DocumentSnapshot.toExpenseGroup(
+        expenseCount: Int,
+        monthlyTotal: Double
+    ): ExpenseGroup {
+        val rawEmails = get(FIELD_GROUP_MEMBER_EMAILS) as? List<*>
+        return ExpenseGroup(
+            id = id,
+            name = getString(FIELD_GROUP_NAME).orEmpty(),
+            expenseCount = expenseCount,
+            monthlyTotal = monthlyTotal,
+            isPersonal = getBoolean(FIELD_GROUP_IS_PERSONAL) ?: false,
+            ownerUid = getString(FIELD_GROUP_OWNER_UID).orEmpty(),
+            memberEmails = rawEmails?.filterIsInstance<String>().orEmpty(),
+            createdAtMillis = getTimestamp(FIELD_GROUP_CREATED_AT)?.toDate()?.time ?: 0L
+        )
+    }
+
+    private object FirestoreProvider {
+        @Volatile
+        private var configured = false
+
+        fun get(context: Context): FirebaseFirestore {
+            val instance = Firebase.firestore
+            if (!configured) {
+                synchronized(this) {
+                    if (!configured) {
+                        val isDebuggable =
+                            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                        if (isDebuggable) {
+                            instance.useEmulator("10.0.2.2", 8080)
+                        }
+                        configured = true
+                    }
+                }
+            }
+            return instance
+        }
+    }
+
+    private companion object {
+        const val COLLECTION_GROUPS = "groups"
+        const val COLLECTION_MEMBERS = "members"
+        const val COLLECTION_EXPENSES = "expenses"
+        const val PERSONAL_GROUP_PREFIX = "personal_"
+        const val LEGACY_OWNER_MEMBER_ID = "owner"
+        const val MAX_BATCH_SIZE = 450
+
+        const val FIELD_GROUP_NAME = "name"
+        const val FIELD_GROUP_OWNER_UID = "ownerUid"
+        const val FIELD_GROUP_IS_PERSONAL = "isPersonal"
+        const val FIELD_GROUP_CREATED_AT = "createdAt"
+        const val FIELD_GROUP_MEMBER_EMAILS = "memberEmails"
+
+        const val FIELD_MEMBER_NAME = "name"
+        const val FIELD_MEMBER_NAME_LOWER = "nameLower"
+        const val FIELD_MEMBER_EMAIL = "email"
+        const val FIELD_MEMBER_PHONE = "phone"
+        const val FIELD_MEMBER_USER_UID = "userUid"
+        const val FIELD_MEMBER_ACTIVE = "isActive"
+        const val FIELD_MEMBER_CREATED_AT = "createdAt"
+
+        const val FIELD_EXPENSE_PAID_BY_MEMBER_ID = "paidByMemberId"
+        const val FIELD_EXPENSE_PAID_BY_USER_UID = "paidByUserUid"
+        const val FIELD_EXPENSE_AMOUNT = "amount"
+        const val FIELD_EXPENSE_CATEGORY = "category"
+        const val FIELD_EXPENSE_SUBCATEGORY = "subcategory"
+        const val FIELD_EXPENSE_NOTE = "note"
+        const val FIELD_EXPENSE_DATE = "date"
+        const val FIELD_EXPENSE_SPLIT_ID = "splitId"
+        const val FIELD_EXPENSE_TYPE = "expenseType"
+        const val FIELD_EXPENSE_SPLIT_SHARES = "splitShares"
+        const val FIELD_EXPENSE_SPLIT_PAYERS = "splitPayers"
+        const val FIELD_EXPENSE_CREATED_AT = "createdAt"
+        const val FIELD_EXPENSE_UPDATED_AT = "updatedAt"
+    }
+
+    private fun parseShareList(raw: Any?): List<SplitShare> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapNotNull { entry ->
+            val map = entry as? Map<*, *> ?: return@mapNotNull null
+            val memberId = map["memberId"] as? String ?: return@mapNotNull null
+            val amount = (map["amount"] as? Number)?.toDouble() ?: return@mapNotNull null
+            if (memberId.isBlank() || amount <= 0.0) null else SplitShare(memberId, amount)
+        }
+    }
+
+    private fun List<SplitShare>.toFirestoreShares(): List<Map<String, Any>>? {
+        val valid = filter { it.memberId.isNotBlank() && it.amount > 0.0 }
+        if (valid.isEmpty()) return null
+        return valid.map { mapOf("memberId" to it.memberId, "amount" to it.amount) }
+    }
+}
