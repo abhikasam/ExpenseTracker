@@ -275,22 +275,6 @@ class GroupExpensesActivity : AppCompatActivity() {
         peopleCard.addView(membersContainer)
         content.addView(peopleCard, margins(bottom = 14))
 
-        val breakdownCard = card()
-        val breakdownHeading = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        breakdownHeading.addView(label("Spending by category", 17f, ink, true),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        breakdownHeading.addView(label("This month", 12f, muted, false))
-        breakdownCard.addView(breakdownHeading)
-        categoryBreakdown = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(12), 0, 0)
-        }
-        breakdownCard.addView(categoryBreakdown)
-        content.addView(breakdownCard, margins(bottom = 22))
-
         val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -343,7 +327,23 @@ class GroupExpensesActivity : AppCompatActivity() {
                 }
             )
         }
-        content.addView(actionsRow, margins(bottom = 24))
+        content.addView(actionsRow, margins(bottom = 14))
+
+        val breakdownCard = card()
+        val breakdownHeading = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        breakdownHeading.addView(label("Spending by category", 17f, ink, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        breakdownHeading.addView(label("This month", 12f, muted, false))
+        breakdownCard.addView(breakdownHeading)
+        categoryBreakdown = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        breakdownCard.addView(categoryBreakdown)
+        content.addView(breakdownCard, margins(bottom = 24))
 
         val expensesHeading = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -416,10 +416,15 @@ class GroupExpensesActivity : AppCompatActivity() {
                     })
                 }
                 row.addView(label("₹${formatAmount(member.contribution)}", 14f, if (removed) red else ink, true))
-                if (member.isActive || member.contribution == 0.0) {
-                    row.isClickable = true
-                    row.isFocusable = true
-                    row.setOnClickListener { showMemberOptions(member) }
+                row.isClickable = true
+                row.isFocusable = true
+                row.setOnClickListener {
+                    startActivity(
+                        Intent(this@GroupExpensesActivity, MemberDetailsActivity::class.java)
+                            .putExtra(MemberDetailsActivity.EXTRA_GROUP_ID, groupId)
+                            .putExtra(MemberDetailsActivity.EXTRA_GROUP_NAME, groupName)
+                            .putExtra(MemberDetailsActivity.EXTRA_MEMBER_ID, member.id)
+                    )
                 }
                 membersContainer.addView(row, margins(bottom = 5))
             }
@@ -440,130 +445,6 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     private fun displayMemberName(member: GroupMember): String =
         if (isCurrentUser(member)) "You" else member.name
-
-    private fun showMemberOptions(member: GroupMember) {
-        if (isPersonalGroup) return
-        val canDeletePermanently = member.contribution == 0.0
-        val actions = if (canDeletePermanently) {
-            if (member.isActive) arrayOf("Edit name", "Delete completely")
-            else arrayOf("Delete completely")
-        } else {
-            arrayOf("Edit name", "Remove person")
-        }
-        AlertDialog.Builder(this)
-            .setTitle(displayMemberName(member))
-            .setItems(actions) { _, choice ->
-                when {
-                    canDeletePermanently && !member.isActive -> confirmPermanentDeleteMember(member)
-                    choice == 0 -> showEditMemberDialog(member)
-                    canDeletePermanently -> confirmPermanentDeleteMember(member)
-                    else -> confirmDeleteMember(member)
-                }
-            }
-            .show()
-    }
-
-    private fun showEditMemberDialog(member: GroupMember) {
-        val nameInput = input("Person's name", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
-            .apply { setText(member.name) }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(nameInput, matchWrap())
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Edit person's name")
-            .setView(container)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save", null)
-            .create()
-        dialog.setOnShowListener {
-            val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            saveButton.setOnClickListener {
-                val newName = nameInput.text.toString().trim()
-                val duplicate = members.any { it.id != member.id && it.name.equals(newName, ignoreCase = true) }
-                when {
-                    newName.isBlank() -> nameInput.error = "Enter a name"
-                    duplicate -> nameInput.error = "That name is already in this group"
-                    else -> {
-                        saveButton.isEnabled = false
-                        repository.renameMember(groupId, member.id, newName) { result ->
-                            if (isFinishing || isDestroyed) return@renameMember
-                            result.onSuccess {
-                                dialog.dismiss()
-                                loadGroupDetails(false)
-                            }.onFailure { error ->
-                                saveButton.isEnabled = true
-                                Log.w("GroupExpenses", "Rename member failed", error)
-                                nameInput.error = "Couldn't rename this person."
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        dialog.show()
-    }
-
-    private fun confirmPermanentDeleteMember(member: GroupMember) {
-        if (member.isActive && members.count { it.isActive } <= 1) {
-            AlertDialog.Builder(this)
-                .setMessage("Keep at least one active person in the group.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-        if (member.id == currentGroup?.ownerUid || member.id == "owner" || member.contribution != 0.0) {
-            Toast.makeText(
-                this,
-                "This person can't be deleted completely from this group.",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
-
-        AlertDialog.Builder(this)
-            .setMessage("Delete ${member.name} completely? They have no recorded contribution, so their member entry can be removed.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete completely") { _, _ ->
-                repository.deleteMemberPermanently(groupId, member) { result ->
-                    if (isFinishing || isDestroyed) return@deleteMemberPermanently
-                    result.onSuccess { loadGroupDetails(false) }
-                        .onFailure { error ->
-                            Log.w("GroupExpenses", "Delete member failed", error)
-                            Toast.makeText(this, "Couldn't delete this person.", Toast.LENGTH_LONG).show()
-                        }
-                }
-            }
-            .show()
-    }
-
-    private fun confirmDeleteMember(member: GroupMember) {
-        if (members.count { it.isActive } <= 1) {
-            AlertDialog.Builder(this)
-                .setMessage("Keep at least one person in the group so expenses can be assigned.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-
-        AlertDialog.Builder(this)
-            .setMessage(
-                "Remove ${member.name}? Their past expenses will stay attributed to them."
-            )
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ ->
-                repository.setMemberActive(groupId, member, false) { result ->
-                    if (isFinishing || isDestroyed) return@setMemberActive
-                    result.onSuccess { loadGroupDetails(false) }
-                        .onFailure { error ->
-                            Log.w("GroupExpenses", "Soft remove member failed", error)
-                            Toast.makeText(this, "Couldn't remove this person.", Toast.LENGTH_LONG).show()
-                        }
-                }
-            }
-            .show()
-    }
 
     private fun showAddMemberDialog() {
         if (isPersonalGroup) return
@@ -799,7 +680,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             expenseList.addView(empty)
         } else {
             val displayItems = ExpenseRowUi.groupExpensesForDisplay(expenses)
-            val recentItems = displayItems.take(5)
+            val recentItems = displayItems.take(3)
             recentItems.forEach { item ->
                 val row = ExpenseRowUi.buildTransactionRow(this, item, memberNames) {
                     ExpenseRowUi.showItemOptions(
@@ -814,7 +695,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                 }
                 expenseList.addView(row, margins(bottom = 9))
             }
-            if (displayItems.size > 5) {
+            if (displayItems.size > 3) {
                 val seeMoreButton = Button(this).apply {
                     text = "See more (${displayItems.size} total)"
                     isAllCaps = false

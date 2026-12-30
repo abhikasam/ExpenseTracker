@@ -19,7 +19,9 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import android.util.Log
 import android.widget.Toast
 import com.google.firebase.auth.FirebaseAuth
@@ -124,7 +126,19 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply { clipToPadding = false }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(22), dp(22), dp(32))
+            setPadding(dp(22), dp(36), dp(22), dp(32))
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            content.setPadding(
+                dp(22) + insets.left,
+                dp(18) + insets.top,
+                dp(22) + insets.right,
+                dp(32) + insets.bottom
+            )
+            windowInsets
         }
 
         val pageHeading = LinearLayout(this).apply {
