@@ -344,7 +344,7 @@ class CategoryBreakdownActivity : AppCompatActivity() {
             margins(bottom = 14)
         )
 
-        if (!isPersonal && memberOrder.isNotEmpty()) {
+        if (!isPersonal && allMembers.size > 1 && memberOrder.isNotEmpty()) {
             val personSlices = memberOrder.map { (memberId, paidTotal) ->
                 PieSlice(
                     label = memberNames[memberId] ?: "Unknown",
@@ -386,7 +386,7 @@ class CategoryBreakdownActivity : AppCompatActivity() {
                     color = color
                 )
             }
-            val personShares = if (!isPersonal) {
+            val personShares = if (!isPersonal && allMembers.size > 1) {
                 val catPayers = mutableMapOf<String, Double>()
                 items.forEach { exp ->
                     exp.resolvedPayers.forEach { payer ->

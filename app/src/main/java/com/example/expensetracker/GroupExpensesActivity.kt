@@ -1156,7 +1156,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                 val row = ExpenseRowUi.buildTransactionRow(
                     activity = this,
                     items = item,
-                    memberNames = memberNames
+                    memberNames = memberNames,
+                    showMemberTags = !isPersonalGroup && loadedMembers.size > 1
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,

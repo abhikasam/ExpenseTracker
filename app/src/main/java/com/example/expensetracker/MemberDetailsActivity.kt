@@ -348,7 +348,8 @@ class MemberDetailsActivity : AppCompatActivity() {
                     activity = this,
                     items = items,
                     memberNames = memberNames,
-                    focusMemberId = member.id
+                    focusMemberId = member.id,
+                    showMemberTags = !isPersonal && members.size > 1
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,

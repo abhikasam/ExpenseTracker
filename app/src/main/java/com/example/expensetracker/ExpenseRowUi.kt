@@ -54,6 +54,7 @@ internal object ExpenseRowUi {
         items: List<Expense>,
         memberNames: Map<String, String>,
         focusMemberId: String? = null,
+        showMemberTags: Boolean = true,
         onClick: () -> Unit
     ): LinearLayout {
         val first = items.first()
@@ -164,28 +165,23 @@ internal object ExpenseRowUi {
         }
         details.addView(label(activity, titleText, 15f, ink, true))
 
-        val tagsContainer = createTagWrapLayout(activity).apply {
-            setPadding(0, dp(activity, 5), 0, 0)
-        }
-        val typeTag = when {
-            isShared -> tagView(activity, "SHARED", green, Color.rgb(227, 241, 234))
-            isSplit -> tagView(activity, "SPLIT", Color.rgb(107, 76, 154), Color.rgb(241, 234, 248))
-            else -> tagView(activity, "SOLO", Color.rgb(47, 102, 144), Color.rgb(230, 240, 247))
-        }
-        tagsContainer.addView(typeTag)
-
-        memberTags.forEach { memberName ->
-            tagsContainer.addView(
-                tagView(activity, memberName, Color.rgb(138, 90, 43), Color.rgb(244, 236, 226))
+        if (showMemberTags && memberTags.isNotEmpty()) {
+            val tagsContainer = createTagWrapLayout(activity).apply {
+                setPadding(0, dp(activity, 5), 0, 0)
+            }
+            memberTags.forEach { memberName ->
+                tagsContainer.addView(
+                    tagView(activity, memberName, Color.rgb(138, 90, 43), Color.rgb(244, 236, 226))
+                )
+            }
+            details.addView(
+                tagsContainer,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             )
         }
-        details.addView(
-            tagsContainer,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
 
         row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val rightColumn = LinearLayout(activity).apply {

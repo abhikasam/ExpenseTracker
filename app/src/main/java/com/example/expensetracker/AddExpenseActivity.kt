@@ -196,7 +196,7 @@ class AddExpenseActivity : AppCompatActivity() {
                     }
                     existingSharedItems = matching
                     availableMembers = details.members
-                    selectedType = EntryType.SHARED
+                    selectedType = EntryType.SPLIT
                 } else if (isEditSingleMode) {
                     val found = details.expenses.firstOrNull { it.id == editingExpenseId }
                     if (found == null) {
@@ -206,17 +206,21 @@ class AddExpenseActivity : AppCompatActivity() {
                     }
                     editingExpense = found
                     availableMembers = details.members
-                    selectedType = if (!details.group.isPersonal && found.resolvedType == EXPENSE_TYPE_SPLIT) {
-                        EntryType.SPLIT
-                    } else {
+                    selectedType = if (details.group.isPersonal || details.members.size <= 1) {
                         EntryType.INDIVIDUAL
+                    } else {
+                        EntryType.SPLIT
                     }
                     if (selectedType == EntryType.SPLIT && found.splitShares.isNotEmpty()) {
                         splitMode = SplitInputMode.AMOUNT
                     }
                 } else {
                     availableMembers = details.members
-                    selectedType = EntryType.INDIVIDUAL
+                    selectedType = if (details.group.isPersonal || details.members.size <= 1) {
+                        EntryType.INDIVIDUAL
+                    } else {
+                        EntryType.SPLIT
+                    }
                 }
 
                 if (availableMembers.isEmpty()) {
@@ -242,7 +246,6 @@ class AddExpenseActivity : AppCompatActivity() {
     }
 
     private fun createScreen() {
-        val isPersonal = currentGroup?.isPersonal == true
         val existingSingle = editingExpense
         val firstShared = existingSharedItems.firstOrNull()
         val initialRef = existingSingle ?: firstShared
@@ -253,12 +256,12 @@ class AddExpenseActivity : AppCompatActivity() {
             ?.groupBy { it.memberId }
             ?.mapValues { it.value.sumOf { share -> share.amount } }
             .orEmpty()
-        val existingSplitPayersByMember = if (existingSingle?.resolvedType == EXPENSE_TYPE_SPLIT) {
-            existingSingle.resolvedPayers
+        val existingSplitPayersByMember = when {
+            isEditSharedMode -> existingSharedByMember
+            existingSingle != null -> existingSingle.resolvedPayers
                 .groupBy { it.memberId }
                 .mapValues { it.value.sumOf { payer -> payer.amount } }
-        } else {
-            emptyMap()
+            else -> emptyMap()
         }
         val initialTotal = when {
             isEditSharedMode -> existingSharedItems.sumOf { it.amount }
@@ -410,7 +413,7 @@ class AddExpenseActivity : AppCompatActivity() {
 
         typeToggleContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = if (isPersonal) View.GONE else View.VISIBLE
+            visibility = View.GONE
         }
         typeToggleContainer.addView(label("Expense type", 12f, muted, true), margins(bottom = 5))
         val typeToggle = LinearLayout(this).apply {
@@ -741,57 +744,30 @@ class AddExpenseActivity : AppCompatActivity() {
         updateSummaries()
     }
 
+    private val isSinglePersonGroup: Boolean
+        get() = currentGroup?.isPersonal == true || availableMembers.size <= 1
+
     private fun updateTypeUi() {
-        val isPersonal = currentGroup?.isPersonal == true
-        val effectiveType = if (isPersonal) EntryType.INDIVIDUAL else selectedType
+        val singlePerson = isSinglePersonGroup
+        val effectiveType = if (singlePerson) EntryType.INDIVIDUAL else EntryType.SPLIT
 
-        fun styleTab(tab: TextView, active: Boolean) {
-            tab.background = if (active) rounded(green, 9) else null
-            tab.setTextColor(if (active) Color.WHITE else ink)
-        }
-        styleTab(individualTypeTab, effectiveType == EntryType.INDIVIDUAL)
-        styleTab(sharedTypeTab, effectiveType == EntryType.SHARED)
-        styleTab(splitTypeTab, effectiveType == EntryType.SPLIT)
-
-        val showSinglePayer = effectiveType == EntryType.INDIVIDUAL
-        payerSection.visibility = if (showSinglePayer) View.VISIBLE else View.GONE
-        (typeToggleContainer.layoutParams as? LinearLayout.LayoutParams)?.let { params ->
-            params.bottomMargin = if (showSinglePayer) dp(12) else 0
-            typeToggleContainer.layoutParams = params
-        }
+        typeToggleContainer.visibility = View.GONE
+        payerSection.visibility = View.GONE
         payerLabelText.text = "Paid by"
 
-        sharedCard.visibility = if (effectiveType == EntryType.SHARED) View.VISIBLE else View.GONE
-        splitPayersCard.visibility = if (effectiveType == EntryType.SPLIT) View.VISIBLE else View.GONE
-        splitCard.visibility = if (effectiveType == EntryType.SPLIT) View.VISIBLE else View.GONE
+        sharedCard.visibility = View.GONE
+        splitPayersCard.visibility = if (!singlePerson) View.VISIBLE else View.GONE
+        splitCard.visibility = if (!singlePerson) View.VISIBLE else View.GONE
 
-        titleText.text = when {
-            isEditMode && effectiveType == EntryType.SHARED -> "Edit Shared"
-            isEditMode && effectiveType == EntryType.SPLIT -> "Edit Split"
-            isEditMode -> "Edit Expense"
-            effectiveType == EntryType.SHARED -> "Add Shared"
-            effectiveType == EntryType.SPLIT -> "Add Split"
-            else -> "Add Expense"
-        }
-        cardTitleText.text = when (effectiveType) {
-            EntryType.SHARED -> "Shared details"
-            EntryType.SPLIT -> "Split details"
-            EntryType.INDIVIDUAL -> "Expense details"
-        }
-        cardSubtitleText.text = when (effectiveType) {
-            EntryType.SHARED -> "Paid by more than one person."
-            EntryType.SPLIT -> "One or more people pay; others owe their share."
-            EntryType.INDIVIDUAL -> "Keep track of the little things."
+        titleText.text = if (isEditMode) "Edit Expense" else "Add Expense"
+        cardTitleText.text = "Expense details"
+        cardSubtitleText.text = if (singlePerson) {
+            "Keep track of the little things."
+        } else {
+            "Enter total, who paid, and how to split."
         }
         amountLabelText.text = if (effectiveType == EntryType.INDIVIDUAL) "Amount (₹)" else "Total amount (₹)"
-        saveButton.text = when {
-            isEditMode && effectiveType == EntryType.SHARED -> "Update Shared"
-            isEditMode && effectiveType == EntryType.SPLIT -> "Update Split"
-            isEditMode -> "Update Expense"
-            effectiveType == EntryType.SHARED -> "Save Shared"
-            effectiveType == EntryType.SPLIT -> "Save Split"
-            else -> "Save Expense"
-        }
+        saveButton.text = if (isEditMode) "Update Expense" else "Save Expense"
     }
 
     private fun switchSharedMode(target: SharedInputMode) {
@@ -1089,11 +1065,14 @@ class AddExpenseActivity : AppCompatActivity() {
     }
 
     private fun saveEntry() {
-        val effectiveType = if (currentGroup?.isPersonal == true) EntryType.INDIVIDUAL else selectedType
-        when (effectiveType) {
-            EntryType.INDIVIDUAL -> saveSingleExpense(EXPENSE_TYPE_INDIVIDUAL, emptyList())
-            EntryType.SHARED -> saveSharedExpense()
-            EntryType.SPLIT -> saveSplitExpense()
+        if (isSinglePersonGroup) {
+            saveSingleExpense(
+                expenseType = EXPENSE_TYPE_INDIVIDUAL,
+                splitShares = emptyList(),
+                overridePayer = availableMembers.firstOrNull()
+            )
+        } else {
+            saveSplitExpense()
         }
     }
 
@@ -1225,11 +1204,7 @@ class AddExpenseActivity : AppCompatActivity() {
         val category = categoryInput.selectedItem.toString()
         val note = noteInput.text.toString().trim()
         val dateStr = ExpenseDateTime.formatForStorage(selectedDateTime)
-        val successMsg = if (expenseType == EXPENSE_TYPE_SPLIT) {
-            if (isEditMode) "Split updated" else "Split added"
-        } else {
-            if (isEditMode) "Expense updated" else "Expense added"
-        }
+        val successMsg = if (isEditMode) "Expense updated" else "Expense added"
         saveButton.isEnabled = false
 
         val existing = editingExpense
