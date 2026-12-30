@@ -27,6 +27,7 @@ data class GroupMember(
     val groupId: String,
     val name: String,
     val email: String?,
+    val phone: String? = null,
     val contribution: Double,
     val isActive: Boolean,
     val userUid: String? = null,

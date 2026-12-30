@@ -264,7 +264,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         peopleCard.addView(peopleHeading)
         peopleCard.addView(label(
             if (isPersonalGroup) "Only you can add expenses to this personal group."
-            else "D marks a removed person; their paid total and expenses remain.",
+            else "Yellow marks no email; D marks a removed person.",
             12f,
             muted,
             false
@@ -343,48 +343,92 @@ class GroupExpensesActivity : AppCompatActivity() {
         } else {
             members.forEachIndexed { index, member ->
                 val removed = !member.isActive
+                val missingEmail = !removed && !isPersonalGroup && member.email.isNullOrBlank()
                 val shownName = displayMemberName(member)
                 val red = Color.rgb(183, 55, 62)
+                val amberText = Color.rgb(142, 95, 0)
+                val rowBg = when {
+                    removed -> rounded(Color.rgb(255, 241, 241), 13)
+                    missingEmail -> rounded(Color.rgb(255, 248, 224), 13, Color.rgb(242, 219, 145))
+                    else -> null
+                }
+                val badgeColor = when {
+                    removed -> red
+                    missingEmail -> amberText
+                    else -> green
+                }
+                val badgeBg = when {
+                    removed -> Color.rgb(255, 220, 222)
+                    missingEmail -> Color.rgb(254, 236, 179)
+                    else -> Color.rgb(231, 240, 234)
+                }
+                val textColor = when {
+                    removed -> red
+                    missingEmail -> amberText
+                    else -> ink
+                }
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), if (index == 0) 0 else dp(8), dp(8), dp(8))
-                    if (removed) background = rounded(Color.rgb(255, 241, 241), 13)
+                    setPadding(dp(8), if (index == 0 && rowBg == null) 0 else dp(8), dp(8), dp(8))
+                    if (rowBg != null) background = rowBg
                 }
                 val badge = TextView(this).apply {
                     text = if (removed) "D" else shownName.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
                     textSize = 13f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
-                    setTextColor(if (removed) red else green)
-                    background = rounded(if (removed) Color.rgb(255, 220, 222) else Color.rgb(231, 240, 234), 12)
+                    setTextColor(badgeColor)
+                    background = rounded(badgeBg, 12)
                 }
                 row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
-                row.addView(label(shownName, 14f, if (removed) red else ink, true).apply {
+                val nameColumn = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
                     setPadding(dp(10), 0, dp(8), 0)
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                }
+                nameColumn.addView(label(shownName, 14f, textColor, true))
+                if (missingEmail && !member.phone.isNullOrBlank()) {
+                    nameColumn.addView(
+                        label(member.phone, 11f, amberText, false)
+                    )
+                }
+                row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 if (removed && canDeleteGroup) {
                     row.addView(TextView(this).apply {
-                        text = "Add back"
+                        text = "Add"
                         textSize = 11f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(green)
+                        setTextColor(red)
                         gravity = Gravity.CENTER
-                        setPadding(dp(10), dp(7), dp(10), dp(7))
-                        background = rounded(Color.rgb(231, 240, 234), 10)
+                        setPadding(dp(11), dp(7), dp(11), dp(7))
+                        background = rounded(Color.rgb(255, 220, 222), 10, Color.rgb(239, 180, 184))
                         contentDescription = "Add back $shownName"
                         isClickable = true
                         isFocusable = true
-                        setOnClickListener {
-                            repository.setMemberActive(groupId, member, true) { result ->
-                                if (isFinishing || isDestroyed) return@setMemberActive
-                                result.onSuccess { loadGroupDetails(false) }
-                                    .onFailure { Toast.makeText(this@GroupExpensesActivity, "Couldn't restore member.", Toast.LENGTH_LONG).show() }
-                            }
-                        }
-                    })
+                        setOnClickListener { showEditMemberDialog(member, restoreIfRemoved = true) }
+                    }, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(8) })
+                } else if (missingEmail && canDeleteGroup) {
+                    row.addView(TextView(this).apply {
+                        text = "Edit"
+                        textSize = 11f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(amberText)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(11), dp(7), dp(11), dp(7))
+                        background = rounded(Color.rgb(254, 236, 179), 10, Color.rgb(235, 200, 102))
+                        contentDescription = "Edit $shownName"
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { showEditMemberDialog(member, restoreIfRemoved = false) }
+                    }, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(8) })
                 }
-                row.addView(label("₹${formatAmount(member.contribution)}", 14f, if (removed) red else ink, true))
+                row.addView(label("₹${formatAmount(member.contribution)}", 14f, ink, true))
                 row.isClickable = true
                 row.isFocusable = true
                 row.setOnClickListener {
@@ -417,18 +461,23 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     private fun showAddMemberDialog() {
         if (isPersonalGroup) return
-        val nicknameInput = input(
-            "Nickname (optional)",
+        val nameInput = input(
+            "Name",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
         )
+        val phoneInput = input(
+            "Phone number (optional)",
+            InputType.TYPE_CLASS_PHONE
+        )
         val emailInput = input(
-            "Email address",
+            "Email address (optional)",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         )
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
-            addView(nicknameInput, margins(bottom = 8))
+            addView(nameInput, margins(bottom = 8))
+            addView(phoneInput, margins(bottom = 8))
             addView(emailInput, matchWrap())
         }
         val dialog = AlertDialog.Builder(this)
@@ -440,43 +489,71 @@ class GroupExpensesActivity : AppCompatActivity() {
         dialog.setOnShowListener {
             val addButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             addButton.setOnClickListener {
+                val name = nameInput.text.toString().trim()
+                val phone = phoneInput.text.toString().trim()
                 val email = emailInput.text.toString().trim()
                 val normalizedEmail = email.lowercase(Locale.ROOT)
-                val enteredNickname = nicknameInput.text.toString().trim()
-                val nickname = enteredNickname.ifBlank { email.substringBefore('@') }
-                val existingMemberByEmail = members.firstOrNull {
-                    it.email?.trim()?.equals(email, ignoreCase = true) == true
+
+                val nameExists = members.any { it.name.trim().equals(name, ignoreCase = true) }
+                val phoneExists = phone.isNotBlank() && members.any { it.phone?.trim() == phone }
+                val existingMemberByEmail = if (email.isNotBlank()) {
+                    members.firstOrNull {
+                        it.email?.trim()?.equals(email, ignoreCase = true) == true
+                    }
+                } else {
+                    null
                 }
                 val currentUser = FirebaseAuth.getInstance().currentUser
-                val isOwnEmail = currentUser?.email?.trim()?.equals(email, ignoreCase = true) == true &&
+                val isOwnEmail = email.isNotBlank() &&
+                    currentUser?.email?.trim()?.equals(email, ignoreCase = true) == true &&
                     currentGroup?.ownerUid == currentUser.uid
-                val emailOnGroup = currentGroup?.memberEmails
+                val emailOnGroup = email.isNotBlank() && currentGroup?.memberEmails
                     ?.any { it.trim().equals(normalizedEmail, ignoreCase = true) } == true
-                val nameExists = members.any { it.name.trim().equals(nickname, ignoreCase = true) }
+
                 when {
-                    !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
+                    name.isBlank() ->
+                        nameInput.error = "Enter a name"
+                    name.length > 80 ->
+                        nameInput.error = "Name must be 80 characters or fewer"
+                    nameExists ->
+                        nameInput.error = "That name is already in this group"
+                    phone.length > 24 ->
+                        phoneInput.error = "Phone number must be 24 characters or fewer"
+                    phoneExists ->
+                        phoneInput.error = "This phone number is already in the group"
+                    email.isNotBlank() && !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
                         emailInput.error = "Enter a valid email address"
-                    nickname.length > 80 ->
-                        nicknameInput.error = "Nickname must be 80 characters or fewer"
                     existingMemberByEmail != null && !existingMemberByEmail.isActive ->
                         emailInput.error = "This person was removed earlier. Use 'Add back' instead."
                     existingMemberByEmail != null || isOwnEmail || emailOnGroup ->
                         emailInput.error = "This user is already in the group"
-                    nameExists ->
-                        nicknameInput.error = "That name is already in this group"
                     else -> {
                         addButton.isEnabled = false
-                        repository.addMember(groupId, email, nickname) { result ->
+                        repository.addMember(
+                            groupId = groupId,
+                            fullName = name,
+                            email = email.ifBlank { null },
+                            phone = phone.ifBlank { null }
+                        ) { result ->
                             if (isFinishing || isDestroyed) return@addMember
                             result.onSuccess {
                                 dialog.dismiss()
                                 loadGroupDetails(false)
-                                sendInviteEmailAfterAdd(email, nickname)
+                                if (email.isNotBlank()) {
+                                    sendInviteEmailAfterAdd(email, name)
+                                } else {
+                                    Toast.makeText(this, "$name added", Toast.LENGTH_SHORT).show()
+                                }
                             }.onFailure { error ->
                                 addButton.isEnabled = true
                                 Log.w("GroupExpenses", "Could not add member to group", error)
                                 if (error is FirestoreExpenseRepository.DuplicateMemberException) {
-                                    emailInput.error = error.message
+                                    val msg = error.message.orEmpty()
+                                    when {
+                                        msg.contains("phone", ignoreCase = true) -> phoneInput.error = msg
+                                        msg.contains("email", ignoreCase = true) -> emailInput.error = msg
+                                        else -> nameInput.error = msg
+                                    }
                                     loadGroupDetails(false)
                                 } else {
                                     Toast.makeText(
@@ -485,6 +562,92 @@ class GroupExpensesActivity : AppCompatActivity() {
                                         Toast.LENGTH_LONG
                                     ).show()
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showEditMemberDialog(member: GroupMember, restoreIfRemoved: Boolean = false) {
+        if (isPersonalGroup || !canDeleteGroup) return
+        val nameInput = input(
+            "Name",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        ).apply { setText(member.name) }
+        val phoneInput = input(
+            "Phone number (optional)",
+            InputType.TYPE_CLASS_PHONE
+        ).apply { member.phone?.let { setText(it) } }
+        val emailInput = input(
+            "Email address (optional)",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        ).apply { member.email?.let { setText(it) } }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(nameInput, margins(bottom = 8))
+            addView(phoneInput, margins(bottom = 8))
+            addView(emailInput, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (restoreIfRemoved) "Add person" else "Edit person")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(if (restoreIfRemoved) "Add" else "Save", null)
+            .create()
+        dialog.setOnShowListener {
+            val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            saveButton.setOnClickListener {
+                val newName = nameInput.text.toString().trim()
+                val newPhone = phoneInput.text.toString().trim()
+                val newEmail = emailInput.text.toString().trim()
+                val nameExists = members.any { it.id != member.id && it.name.trim().equals(newName, ignoreCase = true) }
+                val phoneExists = newPhone.isNotBlank() && members.any { it.id != member.id && it.phone?.trim() == newPhone }
+                val emailExists = newEmail.isNotBlank() && members.any {
+                    it.id != member.id && it.email?.trim()?.equals(newEmail, ignoreCase = true) == true
+                }
+                when {
+                    newName.isBlank() -> nameInput.error = "Enter a name"
+                    newName.length > 80 -> nameInput.error = "Name must be 80 characters or fewer"
+                    nameExists -> nameInput.error = "That name is already in this group"
+                    newPhone.length > 24 -> phoneInput.error = "Phone number must be 24 characters or fewer"
+                    phoneExists -> phoneInput.error = "This phone number is already in the group"
+                    newEmail.isNotBlank() && !Patterns.EMAIL_ADDRESS.matcher(newEmail).matches() ->
+                        emailInput.error = "Enter a valid email address"
+                    emailExists -> emailInput.error = "This email is already in the group"
+                    else -> {
+                        saveButton.isEnabled = false
+                        val targetActive = if (restoreIfRemoved) true else member.isActive
+                        val emailChanged = newEmail.isNotBlank() &&
+                            !newEmail.equals(member.email.orEmpty(), ignoreCase = true)
+                        repository.updateMember(
+                            groupId = groupId,
+                            member = member,
+                            newName = newName,
+                            newEmail = newEmail.ifBlank { null },
+                            newPhone = newPhone.ifBlank { null },
+                            newActive = targetActive
+                        ) { result ->
+                            if (isFinishing || isDestroyed) return@updateMember
+                            result.onSuccess {
+                                dialog.dismiss()
+                                loadGroupDetails(false)
+                                if (emailChanged && targetActive) {
+                                    sendInviteEmailAfterAdd(newEmail, newName)
+                                } else {
+                                    Toast.makeText(
+                                        this,
+                                        if (restoreIfRemoved) "$newName added" else "Person updated",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }.onFailure { error ->
+                                saveButton.isEnabled = true
+                                Log.w("GroupExpenses", "Could not update member", error)
+                                Toast.makeText(this, "Couldn't update this person.", Toast.LENGTH_LONG).show()
                             }
                         }
                     }
