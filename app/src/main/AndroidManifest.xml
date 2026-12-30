@@ -31,9 +31,6 @@
             android:name=".AddExpenseActivity"
             android:exported="false" />
         <activity
-            android:name=".AddSplitActivity"
-            android:exported="false" />
-        <activity
             android:name=".AllExpensesActivity"
             android:exported="false" />
         <activity

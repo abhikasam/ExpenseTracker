@@ -275,10 +275,6 @@ class GroupExpensesActivity : AppCompatActivity() {
         peopleCard.addView(membersContainer)
         content.addView(peopleCard, margins(bottom = 14))
 
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
         val addExpenseButton = Button(this).apply {
             text = "Add Expense"
             isAllCaps = false
@@ -289,45 +285,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             setOnClickListener { openAddExpenseScreen() }
         }
-        if (isPersonalGroup) {
-            actionsRow.addView(
-                addExpenseButton,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-        } else {
-            actionsRow.addView(
-                addExpenseButton,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(6)
-                }
-            )
-            val addSplitButton = Button(this).apply {
-                text = "Add Split"
-                isAllCaps = false
-                textSize = 15f
-                setTextColor(green)
-                typeface = Typeface.DEFAULT_BOLD
-                background = rounded(Color.WHITE, 14, green)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                setOnClickListener {
-                    startActivity(
-                        Intent(this@GroupExpensesActivity, AddSplitActivity::class.java)
-                            .putExtra(AddSplitActivity.EXTRA_GROUP_ID, groupId)
-                            .putExtra(AddSplitActivity.EXTRA_GROUP_NAME, groupName)
-                    )
-                }
-            }
-            actionsRow.addView(
-                addSplitButton,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(6)
-                }
-            )
-        }
-        content.addView(actionsRow, margins(bottom = 14))
+        content.addView(addExpenseButton, margins(bottom = 14))
 
         val breakdownCard = card()
         val breakdownHeading = LinearLayout(this).apply {
