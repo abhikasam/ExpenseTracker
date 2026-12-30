@@ -41,6 +41,7 @@ data class Expense(
     val note: String,
     val date: String,
     val paidByUserUid: String? = null,
+    val splitId: String? = null,
     val createdAtMillis: Long = 0L
 )
 

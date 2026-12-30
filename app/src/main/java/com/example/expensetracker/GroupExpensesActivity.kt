@@ -331,11 +331,11 @@ class GroupExpensesActivity : AppCompatActivity() {
                 background = rounded(Color.WHITE, 14, green)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 setOnClickListener {
-                    Toast.makeText(
-                        this@GroupExpensesActivity,
-                        "Split expenses coming soon.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    startActivity(
+                        Intent(this@GroupExpensesActivity, AddSplitActivity::class.java)
+                            .putExtra(AddSplitActivity.EXTRA_GROUP_ID, groupId)
+                            .putExtra(AddSplitActivity.EXTRA_GROUP_NAME, groupName)
+                    )
                 }
             }
             actionsRow.addView(
@@ -805,13 +805,111 @@ class GroupExpensesActivity : AppCompatActivity() {
             }
             expenseList.addView(empty)
         } else {
-            expenses.forEach { expense ->
-                expenseList.addView(expenseRow(expense), margins(bottom = 9))
+            val displayItems = groupExpensesForDisplay(expenses)
+            displayItems.forEach { item ->
+                val row = if (item.size > 1 || item.first().splitId != null) {
+                    splitExpenseRow(item)
+                } else {
+                    expenseRow(item.first())
+                }
+                expenseList.addView(row, margins(bottom = 9))
             }
         }
     }
 
+    private fun groupExpensesForDisplay(expenses: List<Expense>): List<List<Expense>> {
+        val grouped = LinkedHashMap<String, MutableList<Expense>>()
+        expenses.forEach { expense ->
+            val key = expense.splitId?.takeIf { it.isNotBlank() }?.let { "split:$it" }
+                ?: "single:${expense.id}"
+            grouped.getOrPut(key) { mutableListOf() } += expense
+        }
+        return grouped.values.toList()
+    }
+
+    private fun splitExpenseRow(items: List<Expense>): LinearLayout {
+        val first = items.first()
+        val total = items.sumOf { it.amount }
+        val contributorNames = items
+            .map { memberNames[it.paidByMemberId] ?: "Unknown" }
+            .distinct()
+        return buildExpenseRow(
+            category = first.category,
+            isSplit = true,
+            memberTags = contributorNames,
+            note = first.note,
+            date = first.date,
+            totalAmount = total
+        ) { showSplitOptions(items) }
+    }
+
+    private fun showSplitOptions(items: List<Expense>) {
+        val first = items.first()
+        val total = items.sumOf { it.amount }
+        AlertDialog.Builder(this)
+            .setTitle("${first.category} (Split · ₹${formatAmount(total)})")
+            .setItems(arrayOf("View contributions", "Delete split")) { _, choice ->
+                if (choice == 0) {
+                    showSplitContributionsDialog(items)
+                } else {
+                    confirmDeleteSplit(items)
+                }
+            }
+            .show()
+    }
+
+    private fun showSplitContributionsDialog(items: List<Expense>) {
+        val labels = items.map { entry ->
+            val payerName = memberNames[entry.paidByMemberId] ?: "Unknown"
+            "$payerName · ₹${formatAmount(entry.amount)}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Split contributions")
+            .setItems(labels) { _, index ->
+                showEditDialog(items[index])
+            }
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun confirmDeleteSplit(items: List<Expense>) {
+        AlertDialog.Builder(this)
+            .setMessage("Delete this entire split expense (${items.size} contributions)?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                repository.deleteSplitExpenses(groupId, items.map { it.id }) { result ->
+                    if (isFinishing || isDestroyed) return@deleteSplitExpenses
+                    result.onSuccess { loadGroupDetails(false) }
+                        .onFailure { error ->
+                            Log.w("GroupExpenses", "Delete split failed", error)
+                            Toast.makeText(this, "Couldn't delete split.", Toast.LENGTH_LONG).show()
+                        }
+                }
+            }
+            .show()
+    }
+
     private fun expenseRow(expense: Expense): LinearLayout {
+        val payerName = memberNames[expense.paidByMemberId] ?: "Unknown"
+        return buildExpenseRow(
+            category = expense.category,
+            isSplit = false,
+            memberTags = listOf(payerName),
+            note = expense.note,
+            date = expense.date,
+            totalAmount = expense.amount
+        ) { showExpenseOptions(expense) }
+    }
+
+    private fun buildExpenseRow(
+        category: String,
+        isSplit: Boolean,
+        memberTags: List<String>,
+        note: String,
+        date: String,
+        totalAmount: Double,
+        onClick: () -> Unit
+    ): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -820,31 +918,142 @@ class GroupExpensesActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
         }
-        val badgeColor = categoryColor(expense.category)
+        val badgeColor = categoryColor(category)
         row.addView(TextView(this).apply {
-            text = categoryMark(expense.category)
+            text = categoryMark(category)
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(badgeColor)
             background = rounded(tint(badgeColor), 13)
         }, LinearLayout.LayoutParams(dp(42), dp(42)))
+
         val details = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
         }
-        details.addView(label(expense.category, 15f, ink, true))
-        val payerName = memberNames[expense.paidByMemberId] ?: "Unknown"
-        val subtitle = listOf("Paid by $payerName", expense.note.ifBlank { null }, displayDate(expense.date))
-            .filterNotNull().joinToString(" · ")
-        details.addView(label(subtitle, 12f, muted, false).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }.also { it.setPadding(0, dp(3), 0, 0) })
+        details.addView(label(category, 15f, ink, true))
+
+        val tagsContainer = createTagWrapLayout().apply {
+            setPadding(0, dp(5), 0, 0)
+        }
+        val typeTag = if (isSplit) {
+            tagView("SPLIT", green, Color.rgb(227, 241, 234))
+        } else {
+            tagView("INDIVIDUAL", Color.rgb(47, 102, 144), Color.rgb(230, 240, 247))
+        }
+        tagsContainer.addView(typeTag)
+
+        memberTags.forEach { memberName ->
+            val isRemoved = memberName.endsWith("(removed)")
+            val tagTextColor = if (isRemoved) Color.rgb(183, 55, 62) else Color.rgb(138, 90, 43)
+            val tagBgColor = if (isRemoved) Color.rgb(253, 236, 236) else Color.rgb(244, 236, 226)
+            tagsContainer.addView(tagView(memberName, tagTextColor, tagBgColor))
+        }
+        details.addView(tagsContainer, matchWrap())
+
+        if (note.isNotBlank()) {
+            details.addView(label(note, 12f, muted, false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }.also { it.setPadding(0, dp(5), 0, 0) })
+        }
+
         row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(label("₹${formatAmount(expense.amount)}", 15f, ink, true))
-        row.setOnClickListener { showExpenseOptions(expense) }
+        val rightColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
+        val endWrap = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.END
+        }
+        rightColumn.addView(label(displayDate(date), 11f, muted, false).apply {
+            gravity = Gravity.END
+        }, endWrap)
+        rightColumn.addView(label("₹${formatAmount(totalAmount)}", 15f, ink, true).apply {
+            gravity = Gravity.END
+            setPadding(0, dp(4), 0, 0)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.END
+        })
+        row.addView(rightColumn)
+        row.setOnClickListener { onClick() }
         return row
+    }
+
+    private fun tagView(textValue: String, textColor: Int, bgColor: Int) = TextView(this).apply {
+        text = textValue
+        textSize = 10f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(textColor)
+        setPadding(dp(7), dp(2), dp(7), dp(2))
+        background = rounded(bgColor, 6)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private fun createTagWrapLayout(): ViewGroup {
+        val horizontalGap = dp(5)
+        val verticalGap = dp(4)
+        return object : ViewGroup(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val maxWidth = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+                var lineWidth = 0
+                var lineHeight = 0
+                var totalHeight = paddingTop + paddingBottom
+                var maxLineWidth = 0
+                for (i in 0 until childCount) {
+                    val child = getChildAt(i)
+                    measureChild(child, widthMeasureSpec, heightMeasureSpec)
+                    val cw = child.measuredWidth
+                    val ch = child.measuredHeight
+                    if (lineWidth > 0 && maxWidth > 0 && lineWidth + horizontalGap + cw > maxWidth) {
+                        maxLineWidth = maxOf(maxLineWidth, lineWidth)
+                        totalHeight += lineHeight + verticalGap
+                        lineWidth = cw
+                        lineHeight = ch
+                    } else {
+                        if (lineWidth > 0) lineWidth += horizontalGap
+                        lineWidth += cw
+                        lineHeight = maxOf(lineHeight, ch)
+                    }
+                }
+                if (childCount > 0) {
+                    maxLineWidth = maxOf(maxLineWidth, lineWidth)
+                    totalHeight += lineHeight
+                }
+                setMeasuredDimension(
+                    resolveSize(maxLineWidth + paddingLeft + paddingRight, widthMeasureSpec),
+                    resolveSize(totalHeight, heightMeasureSpec)
+                )
+            }
+
+            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+                val maxWidth = r - l - paddingLeft - paddingRight
+                var x = paddingLeft
+                var y = paddingTop
+                var lineHeight = 0
+                for (i in 0 until childCount) {
+                    val child = getChildAt(i)
+                    val cw = child.measuredWidth
+                    val ch = child.measuredHeight
+                    if (x > paddingLeft && maxWidth > 0 && x - paddingLeft + cw > maxWidth) {
+                        x = paddingLeft
+                        y += lineHeight + verticalGap
+                        lineHeight = 0
+                    }
+                    child.layout(x, y, x + cw, y + ch)
+                    x += cw + horizontalGap
+                    lineHeight = maxOf(lineHeight, ch)
+                }
+            }
+        }
     }
 
     private fun showExpenseOptions(expense: Expense) {
