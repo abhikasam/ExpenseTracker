@@ -50,13 +50,19 @@ class GroupExpensesActivity : AppCompatActivity() {
     private var memberNames: Map<String, String> = emptyMap()
     private val exportExecutor = Executors.newSingleThreadExecutor()
     private var pendingExportFileName: String = ""
+    private var pendingExportExpenses: List<Expense>? = null
+    private var pendingDeleteAfterExport: Boolean = false
     private val createExcelLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
     ) { uri ->
+        val deleteAfter = pendingDeleteAfterExport
+        val expensesSnapshot = pendingExportExpenses
+        pendingDeleteAfterExport = false
+        pendingExportExpenses = null
         if (uri != null) {
-            writeExcelToUri(uri, pendingExportFileName)
+            writeExcelToUri(uri, pendingExportFileName, expensesSnapshot, deleteAfter)
         }
     }
     private lateinit var groupTitleText: TextView
@@ -221,23 +227,58 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     private fun confirmDeleteGroup() {
         if (!canDeleteGroup) return
+        val totalCount = ExpenseRowUi.groupExpensesForDisplay(allExpenses).size
+        if (totalCount == 0) {
+            AlertDialog.Builder(this)
+                .setTitle("Delete group?")
+                .setMessage("Delete $groupName and all of its members? This can't be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete") { _, _ -> performDeleteGroup(savedFileName = null) }
+                .show()
+            return
+        }
+
+        val txLabel = if (totalCount == 1) "1 expense" else "$totalCount expenses"
         AlertDialog.Builder(this)
-            .setTitle("Delete group?")
-            .setMessage("Delete $groupName and all of its members and expenses? This can't be undone.")
+            .setTitle("Delete $groupName?")
+            .setMessage(
+                "$txLabel will be permanently deleted.\n\n" +
+                    "Would you like to download all expenses as an Excel (.xlsx) report before deleting?"
+            )
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ ->
-                repository.deleteGroup(groupId) { result ->
-                    if (isFinishing || isDestroyed) return@deleteGroup
-                    result.onSuccess {
-                        Toast.makeText(this, "Group deleted", Toast.LENGTH_SHORT).show()
-                        finish()
-                    }.onFailure { error ->
-                        Log.w("GroupExpenses", "Could not delete group", error)
-                        Toast.makeText(this, "Couldn't delete this group", Toast.LENGTH_LONG).show()
-                    }
-                }
+            .setNeutralButton("Skip & Delete") { _, _ ->
+                performDeleteGroup(savedFileName = null)
+            }
+            .setPositiveButton("Download & Delete") { _, _ ->
+                startExcelExport(
+                    expensesToExport = allExpenses.toList(),
+                    deleteAfterSuccess = true
+                )
             }
             .show()
+    }
+
+    private fun performDeleteGroup(savedFileName: String?) {
+        repository.deleteGroup(groupId) { result ->
+            if (isFinishing || isDestroyed) return@deleteGroup
+            result.onSuccess {
+                val msg = if (savedFileName != null) {
+                    "Saved $savedFileName to Downloads and deleted group"
+                } else {
+                    "Group deleted"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                finish()
+            }.onFailure { error ->
+                Log.w("GroupExpenses", "Could not delete group", error)
+                val msg = if (savedFileName != null) {
+                    "Excel saved to Downloads, but couldn't delete this group."
+                } else {
+                    "Couldn't delete this group"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun createScreen() {
@@ -893,10 +934,13 @@ class GroupExpensesActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun startExcelExport() {
+    private fun startExcelExport(
+        expensesToExport: List<Expense> = ExpenseDateFilter.filterExpenses(allExpenses, activeFilter),
+        deleteAfterSuccess: Boolean = false
+    ) {
         val snapshotGroup = currentGroup
         val snapshotGroupName = groupName
-        val snapshotExpenses = ExpenseDateFilter.filterExpenses(allExpenses, activeFilter).toList()
+        val snapshotExpenses = expensesToExport.toList()
         val snapshotMembers = members.map { member ->
             val paid = snapshotExpenses.sumOf { exp ->
                 exp.resolvedPayers.filter { it.memberId == member.id }.sumOf { it.amount }
@@ -907,6 +951,8 @@ class GroupExpensesActivity : AppCompatActivity() {
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             pendingExportFileName = ExpenseExcelExporter.suggestedFileName(snapshotGroupName)
+            pendingExportExpenses = snapshotExpenses
+            pendingDeleteAfterExport = deleteAfterSuccess
             createExcelLauncher.launch(pendingExportFileName)
             return
         }
@@ -926,24 +972,39 @@ class GroupExpensesActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess { exported ->
-                    showExcelSavedDialog(exported.uri, exported.fileName)
+                    if (deleteAfterSuccess) {
+                        performDeleteGroup(savedFileName = exported.fileName)
+                    } else {
+                        showExcelSavedDialog(exported.uri, exported.fileName)
+                    }
                 }.onFailure { error ->
                     Log.w("GroupExpenses", "Excel export failed", error)
-                    Toast.makeText(
-                        this,
-                        error.localizedMessage ?: "Couldn't create Excel file.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    val msg = if (deleteAfterSuccess) {
+                        "Couldn't save Excel backup. Group was not deleted."
+                    } else {
+                        error.localizedMessage ?: "Couldn't create Excel file."
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
             }
         }
     }
 
-    private fun writeExcelToUri(uri: Uri, fileName: String) {
+    private fun writeExcelToUri(
+        uri: Uri,
+        fileName: String,
+        expensesSnapshot: List<Expense>?,
+        deleteAfterSuccess: Boolean
+    ) {
         val snapshotGroup = currentGroup
         val snapshotGroupName = groupName
-        val snapshotMembers = members.toList()
-        val snapshotExpenses = allExpenses.toList()
+        val snapshotExpenses = (expensesSnapshot ?: allExpenses).toList()
+        val snapshotMembers = members.map { member ->
+            val paid = snapshotExpenses.sumOf { exp ->
+                exp.resolvedPayers.filter { it.memberId == member.id }.sumOf { it.amount }
+            }
+            member.copy(contribution = paid)
+        }
         val snapshotNames = memberNames.toMap()
 
         exportExecutor.execute {
@@ -962,14 +1023,19 @@ class GroupExpensesActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess {
-                    showExcelSavedDialog(uri, fileName)
+                    if (deleteAfterSuccess) {
+                        performDeleteGroup(savedFileName = fileName)
+                    } else {
+                        showExcelSavedDialog(uri, fileName)
+                    }
                 }.onFailure { error ->
                     Log.w("GroupExpenses", "Excel export failed", error)
-                    Toast.makeText(
-                        this,
-                        error.localizedMessage ?: "Couldn't save Excel file.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    val msg = if (deleteAfterSuccess) {
+                        "Couldn't save Excel backup. Group was not deleted."
+                    } else {
+                        error.localizedMessage ?: "Couldn't save Excel file."
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
             }
         }
