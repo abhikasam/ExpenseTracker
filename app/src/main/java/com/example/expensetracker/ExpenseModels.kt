@@ -29,9 +29,17 @@ data class GroupMember(
     val email: String?,
     val phone: String? = null,
     val contribution: Double,
-    val isActive: Boolean,
     val userUid: String? = null,
     val createdAtMillis: Long = 0L
+)
+
+const val EXPENSE_TYPE_INDIVIDUAL = "individual"
+const val EXPENSE_TYPE_SHARED = "shared"
+const val EXPENSE_TYPE_SPLIT = "split"
+
+data class SplitShare(
+    val memberId: String,
+    val amount: Double
 )
 
 data class Expense(
@@ -45,8 +53,27 @@ data class Expense(
     val paidByUserUid: String? = null,
     val splitId: String? = null,
     val subcategory: String? = null,
+    val expenseType: String? = null,
+    val splitShares: List<SplitShare> = emptyList(),
+    val splitPayers: List<SplitShare> = emptyList(),
     val createdAtMillis: Long = 0L
-)
+) {
+    val resolvedType: String
+        get() = when {
+            expenseType == EXPENSE_TYPE_SPLIT -> EXPENSE_TYPE_SPLIT
+            expenseType == EXPENSE_TYPE_SHARED -> EXPENSE_TYPE_SHARED
+            expenseType == EXPENSE_TYPE_INDIVIDUAL -> EXPENSE_TYPE_INDIVIDUAL
+            !splitId.isNullOrBlank() -> EXPENSE_TYPE_SHARED
+            else -> EXPENSE_TYPE_INDIVIDUAL
+        }
+
+    val resolvedPayers: List<SplitShare>
+        get() = if (resolvedType == EXPENSE_TYPE_SPLIT && splitPayers.isNotEmpty()) {
+            splitPayers
+        } else {
+            listOf(SplitShare(paidByMemberId, amount))
+        }
+}
 
 data class GroupDetails(
     val group: ExpenseGroup,

@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -264,7 +265,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         peopleCard.addView(peopleHeading)
         peopleCard.addView(label(
             if (isPersonalGroup) "Only you can add expenses to this personal group."
-            else "Yellow marks no email; D marks a removed person.",
+            else "Yellow edit icon marks a person without an email.",
             12f,
             muted,
             false
@@ -332,101 +333,53 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     private fun renderMembers(loadedMembers: List<GroupMember>) {
         members = loadedMembers
-        memberNames = loadedMembers.associate { member ->
-            val labelName = displayMemberName(member)
-            member.id to if (member.isActive) labelName else "$labelName (removed)"
+        val memberNamesMap = loadedMembers.associate { member ->
+            member.id to displayMemberName(member)
         }
-        val activeMembers = members.filter { it.isActive }
+        memberNames = memberNamesMap
         membersContainer.removeAllViews()
         if (members.isEmpty()) {
             membersContainer.addView(label("Add people to track who paid.", 13f, muted, false))
         } else {
-            members.forEachIndexed { index, member ->
-                val removed = !member.isActive
-                val missingEmail = !removed && !isPersonalGroup && member.email.isNullOrBlank()
+            val amberIcon = Color.rgb(196, 134, 0)
+            members.forEach { member ->
+                val missingEmail = !isPersonalGroup && member.email.isNullOrBlank()
                 val shownName = displayMemberName(member)
-                val red = Color.rgb(183, 55, 62)
-                val amberText = Color.rgb(142, 95, 0)
-                val rowBg = when {
-                    removed -> rounded(Color.rgb(255, 241, 241), 13)
-                    missingEmail -> rounded(Color.rgb(255, 248, 224), 13, Color.rgb(242, 219, 145))
-                    else -> null
-                }
-                val badgeColor = when {
-                    removed -> red
-                    missingEmail -> amberText
-                    else -> green
-                }
-                val badgeBg = when {
-                    removed -> Color.rgb(255, 220, 222)
-                    missingEmail -> Color.rgb(254, 236, 179)
-                    else -> Color.rgb(231, 240, 234)
-                }
-                val textColor = when {
-                    removed -> red
-                    missingEmail -> amberText
-                    else -> ink
-                }
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), if (index == 0 && rowBg == null) 0 else dp(8), dp(8), dp(8))
-                    if (rowBg != null) background = rowBg
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    background = rounded(Color.WHITE, 13, line)
                 }
                 val badge = TextView(this).apply {
-                    text = if (removed) "D" else shownName.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
+                    text = shownName.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
                     textSize = 13f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
-                    setTextColor(badgeColor)
-                    background = rounded(badgeBg, 12)
+                    setTextColor(green)
+                    background = rounded(Color.rgb(231, 240, 234), 12)
                 }
                 row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
                 val nameColumn = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(10), 0, dp(8), 0)
                 }
-                nameColumn.addView(label(shownName, 14f, textColor, true))
+                nameColumn.addView(label(shownName, 14f, ink, true))
                 if (missingEmail && !member.phone.isNullOrBlank()) {
-                    nameColumn.addView(
-                        label(member.phone, 11f, amberText, false)
-                    )
+                    nameColumn.addView(label(member.phone, 11f, muted, false))
                 }
                 row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                if (removed && canDeleteGroup) {
-                    row.addView(TextView(this).apply {
-                        text = "Add"
-                        textSize = 11f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(red)
-                        gravity = Gravity.CENTER
-                        setPadding(dp(11), dp(7), dp(11), dp(7))
-                        background = rounded(Color.rgb(255, 220, 222), 10, Color.rgb(239, 180, 184))
-                        contentDescription = "Add back $shownName"
-                        isClickable = true
-                        isFocusable = true
-                        setOnClickListener { showEditMemberDialog(member, restoreIfRemoved = true) }
-                    }, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(8) })
-                } else if (missingEmail && canDeleteGroup) {
-                    row.addView(TextView(this).apply {
-                        text = "Edit"
-                        textSize = 11f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(amberText)
-                        gravity = Gravity.CENTER
-                        setPadding(dp(11), dp(7), dp(11), dp(7))
-                        background = rounded(Color.rgb(254, 236, 179), 10, Color.rgb(235, 200, 102))
+                if (missingEmail && canDeleteGroup) {
+                    row.addView(ImageView(this).apply {
+                        setImageResource(android.R.drawable.ic_menu_edit)
+                        setColorFilter(amberIcon)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(dp(6), dp(6), dp(6), dp(6))
                         contentDescription = "Edit $shownName"
                         isClickable = true
                         isFocusable = true
-                        setOnClickListener { showEditMemberDialog(member, restoreIfRemoved = false) }
-                    }, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(8) })
+                        setOnClickListener { showEditMemberDialog(member) }
+                    }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(6) })
                 }
                 row.addView(label("₹${formatAmount(member.contribution)}", 14f, ink, true))
                 row.isClickable = true
@@ -441,10 +394,6 @@ class GroupExpensesActivity : AppCompatActivity() {
                 }
                 membersContainer.addView(row, margins(bottom = 5))
             }
-        }
-        if (activeMembers.isEmpty()) {
-            // Keep screen interactive even if all members are somehow inactive.
-            membersContainer.addView(label("Add an active person to record expenses.", 12f, muted, false))
         }
     }
 
@@ -523,8 +472,6 @@ class GroupExpensesActivity : AppCompatActivity() {
                         phoneInput.error = "This phone number is already in the group"
                     email.isNotBlank() && !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
                         emailInput.error = "Enter a valid email address"
-                    existingMemberByEmail != null && !existingMemberByEmail.isActive ->
-                        emailInput.error = "This person was removed earlier. Use 'Add back' instead."
                     existingMemberByEmail != null || isOwnEmail || emailOnGroup ->
                         emailInput.error = "This user is already in the group"
                     else -> {
@@ -571,7 +518,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun showEditMemberDialog(member: GroupMember, restoreIfRemoved: Boolean = false) {
+    private fun showEditMemberDialog(member: GroupMember) {
         if (isPersonalGroup || !canDeleteGroup) return
         val nameInput = input(
             "Name",
@@ -593,10 +540,10 @@ class GroupExpensesActivity : AppCompatActivity() {
             addView(emailInput, matchWrap())
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle(if (restoreIfRemoved) "Add person" else "Edit person")
+            .setTitle("Edit person")
             .setView(container)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton(if (restoreIfRemoved) "Add" else "Save", null)
+            .setPositiveButton("Save", null)
             .create()
         dialog.setOnShowListener {
             val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
@@ -620,7 +567,6 @@ class GroupExpensesActivity : AppCompatActivity() {
                     emailExists -> emailInput.error = "This email is already in the group"
                     else -> {
                         saveButton.isEnabled = false
-                        val targetActive = if (restoreIfRemoved) true else member.isActive
                         val emailChanged = newEmail.isNotBlank() &&
                             !newEmail.equals(member.email.orEmpty(), ignoreCase = true)
                         repository.updateMember(
@@ -628,19 +574,18 @@ class GroupExpensesActivity : AppCompatActivity() {
                             member = member,
                             newName = newName,
                             newEmail = newEmail.ifBlank { null },
-                            newPhone = newPhone.ifBlank { null },
-                            newActive = targetActive
+                            newPhone = newPhone.ifBlank { null }
                         ) { result ->
                             if (isFinishing || isDestroyed) return@updateMember
                             result.onSuccess {
                                 dialog.dismiss()
                                 loadGroupDetails(false)
-                                if (emailChanged && targetActive) {
+                                if (emailChanged) {
                                     sendInviteEmailAfterAdd(newEmail, newName)
                                 } else {
                                     Toast.makeText(
                                         this,
-                                        if (restoreIfRemoved) "$newName added" else "Person updated",
+                                        "Person updated",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
@@ -814,7 +759,11 @@ class GroupExpensesActivity : AppCompatActivity() {
             val displayItems = ExpenseRowUi.groupExpensesForDisplay(expenses)
             val recentItems = displayItems.take(3)
             recentItems.forEach { item ->
-                val row = ExpenseRowUi.buildTransactionRow(this, item, memberNames) {
+                val row = ExpenseRowUi.buildTransactionRow(
+                    activity = this,
+                    items = item,
+                    memberNames = memberNames
+                ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,
                         repository = repository,
