@@ -287,14 +287,25 @@ class GroupExpensesActivity : AppCompatActivity() {
         }
         content.addView(addExpenseButton, margins(bottom = 14))
 
-        val breakdownCard = card()
+        val breakdownCard = card().apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Open category pie charts"
+            setOnClickListener {
+                startActivity(
+                    Intent(this@GroupExpensesActivity, CategoryBreakdownActivity::class.java)
+                        .putExtra(CategoryBreakdownActivity.EXTRA_GROUP_ID, groupId)
+                        .putExtra(CategoryBreakdownActivity.EXTRA_GROUP_NAME, groupName)
+                )
+            }
+        }
         val breakdownHeading = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         breakdownHeading.addView(label("Spending by category", 17f, ink, true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        breakdownHeading.addView(label("This month", 12f, muted, false))
+        breakdownHeading.addView(label("Charts ›", 12f, green, true))
         breakdownCard.addView(breakdownHeading)
         categoryBreakdown = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
