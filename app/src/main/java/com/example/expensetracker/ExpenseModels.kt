@@ -7,6 +7,7 @@ internal val expenseCategories = listOf(
     "Bills",
     "Health",
     "Entertainment",
+    "Home Utilities",
     "Other"
 )
 
@@ -42,6 +43,7 @@ data class Expense(
     val date: String,
     val paidByUserUid: String? = null,
     val splitId: String? = null,
+    val subcategory: String? = null,
     val createdAtMillis: Long = 0L
 )
 

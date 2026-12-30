@@ -258,7 +258,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(green)
             setPadding(dp(8), dp(5), dp(4), dp(5))
-            visibility = if (isPersonalGroup) View.GONE else View.VISIBLE
+            visibility = if (canDeleteGroup) View.VISIBLE else View.GONE
             setOnClickListener { showAddMemberDialog() }
         })
         peopleCard.addView(peopleHeading)
@@ -352,7 +352,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                 row.addView(label(shownName, 14f, if (removed) red else ink, true).apply {
                     setPadding(dp(10), 0, dp(8), 0)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                if (removed) {
+                if (removed && canDeleteGroup) {
                     row.addView(TextView(this).apply {
                         text = "Add back"
                         textSize = 11f
