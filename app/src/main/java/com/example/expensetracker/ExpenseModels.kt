@@ -1,5 +1,15 @@
 package com.example.expensetracker
 
+internal val expenseCategories = listOf(
+    "Food",
+    "Transport",
+    "Shopping",
+    "Bills",
+    "Health",
+    "Entertainment",
+    "Other"
+)
+
 data class ExpenseGroup(
     val id: String,
     val name: String,

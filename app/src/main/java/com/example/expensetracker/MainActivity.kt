@@ -311,6 +311,8 @@ class MainActivity : AppCompatActivity() {
             hint = "Group name"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             isSingleLine = true
+            setTextColor(ink)
+            setHintTextColor(muted)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = rounded(Color.rgb(247, 249, 247), 14, line)
         }

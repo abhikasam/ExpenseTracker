@@ -27,6 +27,9 @@
         <activity
             android:name=".GroupExpensesActivity"
             android:exported="false" />
+        <activity
+            android:name=".AddExpenseActivity"
+            android:exported="false" />
     </application>
 
 </manifest>

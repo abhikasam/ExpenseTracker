@@ -1,10 +1,12 @@
 package com.example.expensetracker
 
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.text.TextUtils
@@ -28,8 +30,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val expenseCategories = listOf("Food", "Transport", "Shopping", "Bills", "Health", "Entertainment", "Other")
-
 class GroupExpensesActivity : AppCompatActivity() {
     private var groupId: String = ""
     private var currentGroup: ExpenseGroup? = null
@@ -41,13 +41,8 @@ class GroupExpensesActivity : AppCompatActivity() {
         const val EXTRA_GROUP_ID = "expense_group_id"
     }
     private lateinit var repository: FirestoreExpenseRepository
-    private lateinit var amountInput: EditText
-    private lateinit var noteInput: EditText
-    private lateinit var categoryInput: Spinner
-    private lateinit var payerInput: Spinner
     private lateinit var membersContainer: LinearLayout
     private var members: List<GroupMember> = emptyList()
-    private var activePayerMembers: List<GroupMember> = emptyList()
     private var memberNames: Map<String, String> = emptyMap()
     private lateinit var summaryText: TextView
     private lateinit var summaryPeriod: TextView
@@ -298,39 +293,59 @@ class GroupExpensesActivity : AppCompatActivity() {
         breakdownCard.addView(categoryBreakdown)
         content.addView(breakdownCard, margins(bottom = 22))
 
-        val formCard = card()
-        formCard.addView(label("Add an expense", 19f, ink, true))
-        formCard.addView(label("Keep track of the little things.", 13f, muted, false).apply {
-            setPadding(0, dp(3), 0, dp(16))
-        })
-
-        amountInput = input("Amount", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
-        formCard.addView(amountInput, margins(bottom = 10))
-        categoryInput = Spinner(this).apply {
-            adapter = ArrayAdapter(this@GroupExpensesActivity, android.R.layout.simple_spinner_dropdown_item, expenseCategories)
-            background = rounded(Color.rgb(247, 249, 247), 14, line)
-            setPadding(dp(13), dp(3), dp(13), dp(3))
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        formCard.addView(categoryInput, margins(bottom = 10))
-        formCard.addView(label("Paid by", 12f, muted, true), margins(bottom = 4))
-        payerInput = Spinner(this).apply {
-            background = rounded(Color.rgb(247, 249, 247), 14, line)
-            setPadding(dp(13), dp(3), dp(13), dp(3))
-        }
-        formCard.addView(payerInput, margins(bottom = 10))
-        noteInput = input("Note (optional)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
-        formCard.addView(noteInput, margins(bottom = 14))
-        formCard.addView(Button(this).apply {
-            text = "Add expense"
+        val addExpenseButton = Button(this).apply {
+            text = "Add Expense"
             isAllCaps = false
             textSize = 15f
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
             background = rounded(green, 14)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            setOnClickListener { addExpense() }
-        }, matchWrap())
-        content.addView(formCard, margins(bottom = 24))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { openAddExpenseScreen() }
+        }
+        if (isPersonalGroup) {
+            actionsRow.addView(
+                addExpenseButton,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        } else {
+            actionsRow.addView(
+                addExpenseButton,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                }
+            )
+            val addSplitButton = Button(this).apply {
+                text = "Add Split"
+                isAllCaps = false
+                textSize = 15f
+                setTextColor(green)
+                typeface = Typeface.DEFAULT_BOLD
+                background = rounded(Color.WHITE, 14, green)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setOnClickListener {
+                    Toast.makeText(
+                        this@GroupExpensesActivity,
+                        "Split expenses coming soon.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            actionsRow.addView(
+                addSplitButton,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(6)
+                }
+            )
+        }
+        content.addView(actionsRow, margins(bottom = 24))
 
         val expensesHeading = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -355,7 +370,6 @@ class GroupExpensesActivity : AppCompatActivity() {
             member.id to if (member.isActive) labelName else "$labelName (removed)"
         }
         val activeMembers = members.filter { it.isActive }
-        activePayerMembers = activeMembers
         membersContainer.removeAllViews()
         if (members.isEmpty()) {
             membersContainer.addView(label("Add people to track who paid.", 13f, muted, false))
@@ -412,17 +426,9 @@ class GroupExpensesActivity : AppCompatActivity() {
                 membersContainer.addView(row, margins(bottom = 5))
             }
         }
-
-        if (::payerInput.isInitialized) {
-            payerInput.adapter = ArrayAdapter(
-                this,
-                android.R.layout.simple_spinner_dropdown_item,
-                activePayerMembers.map { displayMemberName(it) }
-            )
-            val currentUserPayerIndex = activePayerMembers.indexOfFirst {
-                isCurrentUser(it)
-            }
-            payerInput.setSelection(currentUserPayerIndex.coerceAtLeast(0))
+        if (activeMembers.isEmpty()) {
+            // Keep screen interactive even if all members are somehow inactive.
+            membersContainer.addView(label("Add an active person to record expenses.", 12f, muted, false))
         }
     }
 
@@ -622,11 +628,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                             result.onSuccess {
                                 dialog.dismiss()
                                 loadGroupDetails(false)
-                                Toast.makeText(
-                                    this,
-                                    "$nickname added. They'll see this group when they sign in with $email.",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                sendInviteEmailAfterAdd(email, nickname)
                             }.onFailure { error ->
                                 addButton.isEnabled = true
                                 Log.w("GroupExpenses", "Could not add member to group", error)
@@ -649,33 +651,101 @@ class GroupExpensesActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun addExpense() {
-        val amount = amountInput.text.toString().trim().toDoubleOrNull()
-        if (amount == null || amount <= 0.0) {
-            amountInput.error = "Enter an amount greater than zero"
+    private fun sendInviteEmailAfterAdd(email: String, nickname: String) {
+        if (!InviteEmailClient.isConfigured(this)) {
+            showSendInviteDialog(email, nickname)
             return
         }
-        val payer = activePayerMembers.getOrNull(payerInput.selectedItemPosition) ?: return
-        repository.addExpense(
-            groupId = groupId,
-            paidByMemberId = payer.id,
-            paidByUserUid = paidByUidFor(payer),
-            amount = amount,
-            category = categoryInput.selectedItem.toString(),
-            note = noteInput.text.toString().trim(),
-            date = today()
-        ) { result ->
-            if (isFinishing || isDestroyed) return@addExpense
-            result.onSuccess {
-                amountInput.text.clear()
-                noteInput.text.clear()
-                categoryInput.setSelection(0)
-                loadGroupDetails(false)
+        Toast.makeText(this, "$nickname added. Sending invite email…", Toast.LENGTH_SHORT).show()
+        InviteEmailClient.sendInvite(
+            context = this,
+            to = email,
+            nickname = nickname,
+            groupName = groupName
+        ) { sendResult ->
+            if (isFinishing || isDestroyed) return@sendInvite
+            sendResult.onSuccess {
+                Toast.makeText(this, "Invite email sent to $email", Toast.LENGTH_LONG).show()
             }.onFailure { error ->
-                Log.w("GroupExpenses", "Add expense failed", error)
-                Toast.makeText(this, "Couldn't save expense to Firestore.", Toast.LENGTH_LONG).show()
+                Log.w("GroupExpenses", "Apps Script invite email failed", error)
+                showSendInviteDialog(
+                    email,
+                    nickname,
+                    fallbackReason = error.localizedMessage ?: "Automatic email couldn't be sent."
+                )
             }
         }
+    }
+
+    private fun showSendInviteDialog(
+        email: String,
+        nickname: String,
+        fallbackReason: String? = null
+    ) {
+        if (isFinishing || isDestroyed) return
+        val message = buildString {
+            if (!fallbackReason.isNullOrBlank()) {
+                append(fallbackReason)
+                append("\n\n")
+            }
+            append("$nickname will see $groupName automatically once they sign in with $email. Send them an invite?")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("$nickname added")
+            .setMessage(message)
+            .setNegativeButton("Done", null)
+            .setNeutralButton("Share") { _, _ -> shareInviteText(email, nickname) }
+            .setPositiveButton("Send email") { _, _ -> openInviteEmailComposer(email, nickname) }
+            .show()
+    }
+
+    private fun inviteSubject(): String = "You're invited to join $groupName"
+
+    private fun inviteBody(nickname: String): String {
+        val currentUser = FirebaseAuth.getInstance().currentUser
+        val inviterEmail = currentUser?.email?.takeIf { it.isNotBlank() } ?: "a group member"
+        val inviterName = currentUser?.displayName?.takeIf { it.isNotBlank() } ?: inviterEmail
+        return "Hello $nickname,\n\n$inviterName ($inviterEmail) invited you to join the $groupName expense group in Expense Tracker.\n\nSign in to Expense Tracker with this email address to get started."
+    }
+
+    private fun openInviteEmailComposer(email: String, nickname: String) {
+        val emailIntent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("mailto:")
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(email))
+            putExtra(Intent.EXTRA_SUBJECT, inviteSubject())
+            putExtra(Intent.EXTRA_TEXT, inviteBody(nickname))
+        }
+        try {
+            startActivity(Intent.createChooser(emailIntent, "Send invite email"))
+        } catch (_: ActivityNotFoundException) {
+            shareInviteText(email, nickname)
+        }
+    }
+
+    private fun shareInviteText(email: String, nickname: String) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(email))
+            putExtra(Intent.EXTRA_SUBJECT, inviteSubject())
+            putExtra(Intent.EXTRA_TEXT, inviteBody(nickname))
+        }
+        try {
+            startActivity(Intent.createChooser(shareIntent, "Share invite"))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(
+                this,
+                "No email or sharing app found on this device.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun openAddExpenseScreen() {
+        startActivity(
+            Intent(this, AddExpenseActivity::class.java)
+                .putExtra(AddExpenseActivity.EXTRA_GROUP_ID, groupId)
+                .putExtra(AddExpenseActivity.EXTRA_GROUP_NAME, groupName)
+        )
     }
 
     private fun renderDetails(loadedMembers: List<GroupMember>, expenses: List<Expense>) {
@@ -922,7 +992,6 @@ class GroupExpensesActivity : AppCompatActivity() {
         else -> "•"
     }
 
-    private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
     private fun displayDate(value: String): String = try {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).parse(value)
         SimpleDateFormat("MMM d", Locale.getDefault()).format(date ?: Date())
