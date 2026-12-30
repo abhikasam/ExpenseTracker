@@ -106,6 +106,8 @@ class MainActivity : AppCompatActivity() {
                     imageView.tag == photoAddress && bitmap != null
                 ) {
                     imageView.clearColorFilter()
+                    imageView.setPadding(0, 0, 0, 0)
+                    imageView.scaleType = ImageView.ScaleType.CENTER_CROP
                     imageView.setImageBitmap(bitmap)
                 }
             }
@@ -149,15 +151,20 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val profileImage = ImageView(this).apply {
             contentDescription = "Google account menu"
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(9), dp(9), dp(9), dp(9))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.rgb(231, 240, 234))
                 setStroke(dp(1), line)
             }
             clipToOutline = true
-            setImageResource(android.R.drawable.ic_menu_myplaces)
-            setColorFilter(green)
+            setImageDrawable(
+                ExpenseSubcategories.iconDrawable(
+                    "M12,12A4,4 0 1,1 12,4A4,4 0 0,1 12,12ZM5,20A7,7 0 0,1 19,20",
+                    green
+                )
+            )
             isClickable = true
             isFocusable = true
             setOnClickListener { image ->

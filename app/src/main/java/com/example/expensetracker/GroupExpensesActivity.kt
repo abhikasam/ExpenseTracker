@@ -265,7 +265,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         peopleCard.addView(peopleHeading)
         peopleCard.addView(label(
             if (isPersonalGroup) "Only you can add expenses to this personal group."
-            else "Yellow edit icon marks a person without an email.",
+            else "Edit icon marks a person without an email.",
             12f,
             muted,
             false
@@ -331,17 +331,70 @@ class GroupExpensesActivity : AppCompatActivity() {
         setContentView(root)
     }
 
-    private fun renderMembers(loadedMembers: List<GroupMember>) {
+    private data class SplitSettlement(
+        val fromMemberId: String,
+        val toMemberId: String,
+        val amount: Double
+    )
+
+    private fun computeSplitBalances(expenses: List<Expense>): Pair<Map<String, Double>, List<SplitSettlement>> {
+        val netByMember = mutableMapOf<String, Double>()
+        expenses.forEach { expense ->
+            if (expense.resolvedType != EXPENSE_TYPE_SPLIT || expense.splitShares.isEmpty()) return@forEach
+            expense.resolvedPayers.forEach { payer ->
+                netByMember[payer.memberId] = (netByMember[payer.memberId] ?: 0.0) + payer.amount
+            }
+            expense.splitShares.forEach { share ->
+                netByMember[share.memberId] = (netByMember[share.memberId] ?: 0.0) - share.amount
+            }
+        }
+        val debtors = netByMember
+            .filter { it.value < -0.009 }
+            .map { it.key to -it.value }
+            .sortedByDescending { it.second }
+            .toMutableList()
+        val creditors = netByMember
+            .filter { it.value > 0.009 }
+            .map { it.key to it.value }
+            .sortedByDescending { it.second }
+            .toMutableList()
+
+        val settlements = mutableListOf<SplitSettlement>()
+        var dIdx = 0
+        var cIdx = 0
+        while (dIdx < debtors.size && cIdx < creditors.size) {
+            val (debtorId, debt) = debtors[dIdx]
+            val (creditorId, credit) = creditors[cIdx]
+            val transfer = minOf(debt, credit)
+            if (transfer > 0.009) {
+                settlements += SplitSettlement(debtorId, creditorId, transfer)
+            }
+            val newDebt = debt - transfer
+            val newCredit = credit - transfer
+            if (newDebt <= 0.009) dIdx++ else debtors[dIdx] = debtorId to newDebt
+            if (newCredit <= 0.009) cIdx++ else creditors[cIdx] = creditorId to newCredit
+        }
+        return netByMember to settlements
+    }
+
+    private fun renderMembers(loadedMembers: List<GroupMember>, expenses: List<Expense>) {
         members = loadedMembers
         val memberNamesMap = loadedMembers.associate { member ->
             member.id to displayMemberName(member)
         }
         memberNames = memberNamesMap
+        val (splitNetByMember, settlements) = if (isPersonalGroup) {
+            emptyMap<String, Double>() to emptyList()
+        } else {
+            computeSplitBalances(expenses)
+        }
+        val oweRed = Color.rgb(176, 49, 57)
+
         membersContainer.removeAllViews()
         if (members.isEmpty()) {
             membersContainer.addView(label("Add people to track who paid.", 13f, muted, false))
         } else {
-            val amberIcon = Color.rgb(196, 134, 0)
+            val pencilPath = "M16.5,3.5A2.12,2.12 0 0,1 19.5,6.5L7,19L3,20L4,16ZM15,5L19,9"
             members.forEach { member ->
                 val missingEmail = !isPersonalGroup && member.email.isNullOrBlank()
                 val shownName = displayMemberName(member)
@@ -368,13 +421,18 @@ class GroupExpensesActivity : AppCompatActivity() {
                 if (missingEmail && !member.phone.isNullOrBlank()) {
                     nameColumn.addView(label(member.phone, 11f, muted, false))
                 }
+                val net = splitNetByMember[member.id] ?: 0.0
+                if (net < -0.009) {
+                    nameColumn.addView(label("Owes ₹${formatAmount(-net)}", 11f, oweRed, true))
+                } else if (net > 0.009) {
+                    nameColumn.addView(label("Gets back ₹${formatAmount(net)}", 11f, green, true))
+                }
                 row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 if (missingEmail && canDeleteGroup) {
                     row.addView(ImageView(this).apply {
-                        setImageResource(android.R.drawable.ic_menu_edit)
-                        setColorFilter(amberIcon)
+                        setImageDrawable(ExpenseSubcategories.iconDrawable(pencilPath, green))
                         scaleType = ImageView.ScaleType.FIT_CENTER
-                        setPadding(dp(6), dp(6), dp(6), dp(6))
+                        setPadding(dp(7), dp(7), dp(7), dp(7))
                         contentDescription = "Edit $shownName"
                         isClickable = true
                         isFocusable = true
@@ -393,6 +451,34 @@ class GroupExpensesActivity : AppCompatActivity() {
                     )
                 }
                 membersContainer.addView(row, margins(bottom = 5))
+            }
+
+            if (settlements.isNotEmpty()) {
+                val summaryBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(Color.rgb(244, 247, 244), 12, line)
+                }
+                summaryBox.addView(label("SPLIT BALANCES", 11f, muted, true), margins(bottom = 6))
+                settlements.forEachIndexed { index, settlement ->
+                    val fromName = memberNamesMap[settlement.fromMemberId] ?: "Unknown"
+                    val toName = memberNamesMap[settlement.toMemberId] ?: "Unknown"
+                    val lineRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val verb = if (fromName == "You") "owe" else "owes"
+                    lineRow.addView(
+                        label("$fromName $verb $toName", 13f, ink, false),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                    lineRow.addView(label("₹${formatAmount(settlement.amount)}", 13f, oweRed, true))
+                    summaryBox.addView(
+                        lineRow,
+                        margins(bottom = if (index == settlements.lastIndex) 0 else 5)
+                    )
+                }
+                membersContainer.addView(summaryBox, margins(top = 8))
             }
         }
     }
@@ -705,7 +791,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         summaryText.text = "₹${formatAmount(monthExpenses.sumOf { it.amount })}"
         summaryPeriod.text = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date())
 
-        renderMembers(loadedMembers)
+        renderMembers(loadedMembers, expenses)
         categoryBreakdown.removeAllViews()
         val totals = monthExpenses.groupBy { it.category }
             .mapValues { entry -> entry.value.sumOf { it.amount } }
