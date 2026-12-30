@@ -22,6 +22,14 @@
           }
         },
         {
+          "client_id": "689138595106-qmclfb0407vbm1d87n17rs0vtluf7mmv.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.expensetracker",
+            "certificate_hash": "bc2c1be08d23942483b45f3df9ad9b6e27a594b1"
+          }
+        },
+        {
           "client_id": "689138595106-g2adl6ffkbrio4diqt2m60tqfhm7u2pb.apps.googleusercontent.com",
           "client_type": 3
         }

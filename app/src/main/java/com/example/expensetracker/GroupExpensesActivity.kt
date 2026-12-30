@@ -24,8 +24,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.functions.FirebaseFunctions
-import com.google.firebase.functions.FirebaseFunctionsException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -585,14 +583,14 @@ class GroupExpensesActivity : AppCompatActivity() {
             addView(emailInput, matchWrap())
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Invite by email")
+            .setTitle("Add person")
             .setView(container)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Add & invite", null)
+            .setPositiveButton("Add", null)
             .create()
         dialog.setOnShowListener {
-            val inviteButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            inviteButton.setOnClickListener {
+            val addButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            addButton.setOnClickListener {
                 val email = emailInput.text.toString().trim()
                 val normalizedEmail = email.lowercase(Locale.ROOT)
                 val enteredNickname = nicknameInput.text.toString().trim()
@@ -618,68 +616,32 @@ class GroupExpensesActivity : AppCompatActivity() {
                     nameExists ->
                         nicknameInput.error = "That name is already in this group"
                     else -> {
-                        inviteButton.isEnabled = false
-                        val inviteData = mapOf(
-                            "to" to email,
-                            "nickname" to nickname,
-                            "groupName" to groupName
-                        )
-                        FirebaseFunctions.getInstance().apply {
-                            if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-                                useEmulator("10.0.2.2", 5001)
-                            }
-                        }.getHttpsCallable("sendGroupInvitation")
-                            .call(inviteData)
-                            .addOnSuccessListener { functionResult ->
-                                val invitedUid = (functionResult.data as? Map<*, *>)
-                                    ?.get("invitedUid") as? String
-                                repository.addMember(groupId, email, nickname, invitedUid) { result ->
-                                    if (isFinishing || isDestroyed) return@addMember
-                                    result.onSuccess {
-                                        dialog.dismiss()
-                                        loadGroupDetails(false)
-                                        Toast.makeText(
-                                            this,
-                                            "Invitation sent to $nickname",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }.onFailure { error ->
-                                        inviteButton.isEnabled = true
-                                        Log.w("GroupExpenses", "Could not save invited member", error)
-                                        if (error is FirestoreExpenseRepository.DuplicateMemberException) {
-                                            emailInput.error = error.message
-                                            loadGroupDetails(false)
-                                        } else {
-                                            Toast.makeText(
-                                                this,
-                                                "Invitation was sent, but this person couldn't be added to the group.",
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                        }
-                                    }
+                        addButton.isEnabled = false
+                        repository.addMember(groupId, email, nickname) { result ->
+                            if (isFinishing || isDestroyed) return@addMember
+                            result.onSuccess {
+                                dialog.dismiss()
+                                loadGroupDetails(false)
+                                Toast.makeText(
+                                    this,
+                                    "$nickname added. They'll see this group when they sign in with $email.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }.onFailure { error ->
+                                addButton.isEnabled = true
+                                Log.w("GroupExpenses", "Could not add member to group", error)
+                                if (error is FirestoreExpenseRepository.DuplicateMemberException) {
+                                    emailInput.error = error.message
+                                    loadGroupDetails(false)
+                                } else {
+                                    Toast.makeText(
+                                        this,
+                                        error.localizedMessage ?: "Couldn't add this person to the group.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
                                 }
                             }
-                            .addOnFailureListener { error ->
-                                inviteButton.isEnabled = true
-                                Log.w("GroupExpenses", "Group invitation send failed", error)
-                                val message = when ((error as? FirebaseFunctionsException)?.code) {
-                                    FirebaseFunctionsException.Code.NOT_FOUND ->
-                                        "The invitation service isn't deployed to Firebase yet."
-                                    FirebaseFunctionsException.Code.UNAUTHENTICATED,
-                                    FirebaseFunctionsException.Code.PERMISSION_DENIED ->
-                                        "Verify your email address before sending invitations."
-                                    FirebaseFunctionsException.Code.FAILED_PRECONDITION ->
-                                        "Email delivery isn't configured. Check the SMTP settings and sender address."
-                                    FirebaseFunctionsException.Code.UNAVAILABLE,
-                                    FirebaseFunctionsException.Code.DEADLINE_EXCEEDED ->
-                                        "The email service is unavailable. Check the SMTP host, port, and credentials."
-                                    FirebaseFunctionsException.Code.INVALID_ARGUMENT ->
-                                        error.message ?: "Check the invite details and try again."
-                                    else ->
-                                        "Couldn't send the invitation. Check Firebase Function deployment and SMTP settings."
-                                }
-                                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                            }
+                        }
                     }
                 }
             }
