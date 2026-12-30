@@ -10,8 +10,17 @@ rules_version = '2';
 //   - name: string (required, 1..120 chars) - display name of the group
 //   - ownerUid: string (required, immutable) - Firebase Auth UID of the group creator
 //   - isPersonal: bool (required, immutable) - true for the user's private Personal group
+//   - isMultiFamily: bool (optional) - true for multi-family / sub-group ratio tracking
 //   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
 //   - memberEmails: list<string> (required, max 100 entries) - lowercased emails of invited members
+//
+// Subcollection: groups/{groupId}/families
+// Document ID: auto-generated
+// Fields:
+//   - name: string (required, 1..60 chars) - display name of the family
+//   - nameLower: string (required, 1..60 chars) - lowercase copy of name for uniqueness checks
+//   - customRatio: number | null (optional, > 0 and <= 1000) - custom inter-family ratio (null = use member count)
+//   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
 //
 // Subcollection: groups/{groupId}/members
 // Document ID: Firebase Auth UID for the creator and claimed members, or auto-generated for pending invites
@@ -20,6 +29,9 @@ rules_version = '2';
 //   - nameLower: string (required, 1..80 chars) - lowercase copy of name for uniqueness checks
 //   - email: string | null (optional, <= 254 chars, valid email format) - member's email
 //   - phone: string | null (optional, <= 24 chars) - member's phone number
+//   - familyId: string | null (optional, 1..128 chars) - ID of family doc in groups/{groupId}/families
+//   - family: string | null (optional, 1..60 chars) - family / sub-group name for multi-family groups
+//   - splitRatio: number | null (optional, > 0 and <= 1000) - legacy share ratio for multi-family groups
 //   - userUid: string | null (optional, <= 128 chars) - Firebase Auth UID linked to this member
 //   - isActive: bool (required) - false when soft-removed (past expenses remain attributed)
 //   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
@@ -148,18 +160,30 @@ service cloud.firestore {
     // ===============================================================
 
     function isValidGroup(data) {
-      return hasOnlyAllowedFields(['name', 'ownerUid', 'isPersonal', 'createdAt', 'memberEmails']) &&
+      return hasOnlyAllowedFields(['name', 'ownerUid', 'isPersonal', 'isMultiFamily', 'createdAt', 'memberEmails']) &&
         hasRequiredFields(['name', 'ownerUid', 'isPersonal', 'createdAt', 'memberEmails']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
         data.isPersonal is bool &&
+        (!('isMultiFamily' in data) || data.isMultiFamily == null || data.isMultiFamily is bool) &&
         data.createdAt is timestamp &&
         data.memberEmails is list && data.memberEmails.size() <= 100 &&
         (data.isPersonal == false || data.memberEmails.size() == 0);
     }
 
+    function isValidFamily(data) {
+      return hasOnlyAllowedFields(['name', 'nameLower', 'customRatio', 'createdAt']) &&
+        hasRequiredFields(['name', 'nameLower', 'createdAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 60 &&
+        data.nameLower == data.name.lower() &&
+        (!('customRatio' in data) || data.customRatio == null ||
+          (data.customRatio is number && data.customRatio > 0 && data.customRatio <= 1000)) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidMember(data) {
-      return hasOnlyAllowedFields(['name', 'nameLower', 'email', 'phone', 'userUid', 'isActive', 'createdAt']) &&
+      return hasOnlyAllowedFields(['name', 'nameLower', 'email', 'phone', 'familyId', 'family', 'splitRatio', 'userUid', 'isActive', 'createdAt']) &&
         hasRequiredFields(['name', 'nameLower', 'isActive', 'createdAt']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 80 &&
@@ -167,6 +191,12 @@ service cloud.firestore {
         (!('email' in data) || data.email == null || isValidEmail(data.email)) &&
         (!('phone' in data) || data.phone == null ||
           (data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 24)) &&
+        (!('familyId' in data) || data.familyId == null ||
+          (data.familyId is string && data.familyId.size() >= 1 && data.familyId.size() <= 128)) &&
+        (!('family' in data) || data.family == null ||
+          (data.family is string && data.family.size() >= 1 && data.family.size() <= 60)) &&
+        (!('splitRatio' in data) || data.splitRatio == null ||
+          (data.splitRatio is number && data.splitRatio > 0 && data.splitRatio <= 1000)) &&
         (!('userUid' in data) || data.userUid == null ||
           (data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128)) &&
         data.isActive is bool &&
@@ -337,6 +367,23 @@ service cloud.firestore {
             hasVerifiedEmail() &&
             resource.data.email == request.auth.token.email.lower() &&
             existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)));
+      }
+
+      match /families/{familyId} {
+        allow read: if isGroupMemberById(groupId);
+
+        allow create: if isGroupOwnerAfter(groupId) &&
+          getAfter(groupPath(groupId)).data.isPersonal == false &&
+          isValidFamily(request.resource.data) &&
+          request.resource.data.createdAt == request.time;
+
+        allow update: if isGroupOwnerById(groupId) &&
+          get(groupPath(groupId)).data.isPersonal == false &&
+          areImmutableFieldsUnchanged(['createdAt']) &&
+          isValidFamily(request.resource.data);
+
+        allow delete: if isGroupOwnerById(groupId) &&
+          get(groupPath(groupId)).data.isPersonal == false;
       }
 
       match /expenses/{expenseId} {

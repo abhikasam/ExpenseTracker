@@ -273,7 +273,7 @@ class MemberDetailsActivity : AppCompatActivity() {
                     createScreen()
                     screenCreated = true
                 }
-                renderMemberDetails(member, details.members, details.expenses)
+                renderMemberDetails(member, details.members, details.expenses, details.families)
             }.onFailure { error ->
                 Log.w("MemberDetailsActivity", "Could not load member details", error)
                 Toast.makeText(
@@ -289,7 +289,8 @@ class MemberDetailsActivity : AppCompatActivity() {
     private fun renderMemberDetails(
         member: GroupMember,
         members: List<GroupMember>,
-        expenses: List<Expense>
+        expenses: List<Expense>,
+        families: List<GroupFamily> = emptyList()
     ) {
         val isPersonal = currentGroup?.isPersonal == true
         val isOwner = currentGroup?.ownerUid == FirebaseAuth.getInstance().currentUser?.uid
@@ -304,8 +305,13 @@ class MemberDetailsActivity : AppCompatActivity() {
 
         editIconButton.visibility = if (canManageMembers) View.VISIBLE else View.GONE
 
-        val memberNames = members.associate { m ->
-            m.id to ExpenseRowUi.displayMemberName(currentGroup, m)
+        val memberNames = buildMap {
+            members.forEach { m ->
+                put(m.id, ExpenseRowUi.displayMemberName(currentGroup, m))
+            }
+            families.forEach { fam ->
+                put(MultiFamilyHelper.familyTargetId(fam.id), fam.name)
+            }
         }
         val memberTransactions = ExpenseRowUi.groupExpensesForDisplay(expenses)
             .filter { items ->
@@ -349,7 +355,7 @@ class MemberDetailsActivity : AppCompatActivity() {
                     items = items,
                     memberNames = memberNames,
                     focusMemberId = member.id,
-                    showMemberTags = !isPersonal && members.size > 1
+                    showMemberTags = !isPersonal && (members.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1))
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,

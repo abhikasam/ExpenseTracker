@@ -12,6 +12,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -306,7 +307,10 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(13), 0, dp(8), 0)
         }
         details.addView(label(group.name, 16f, ink, true))
-        val countLabel = if (group.expenseCount == 1) "1 expense" else "${group.expenseCount} expenses"
+        val countLabel = buildString {
+            append(if (group.expenseCount == 1) "1 expense" else "${group.expenseCount} expenses")
+            if (group.isMultiFamily) append(" · Multi-family")
+        }
         details.addView(label(countLabel, 12f, muted, false).apply {
             setPadding(0, dp(4), 0, 0)
         })
@@ -352,10 +356,26 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = rounded(Color.rgb(247, 249, 247), 14, line)
         }
+        val multiFamilyCheck = CheckBox(this).apply {
+            text = "Multi-family group"
+            textSize = 14f
+            setTextColor(ink)
+            buttonTintList = android.content.res.ColorStateList.valueOf(green)
+        }
+        val multiFamilyHint = label(
+            "Group members into families with custom share ratios (e.g. 2:5:4).",
+            12f,
+            muted,
+            false
+        ).apply {
+            setPadding(dp(32), 0, 0, 0)
+        }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
             addView(nameInput, matchWrap())
+            addView(multiFamilyCheck, margins(top = 12))
+            addView(multiFamilyHint, matchWrap())
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Create a group")
@@ -380,7 +400,8 @@ class MainActivity : AppCompatActivity() {
                         name = name,
                         ownerUid = currentUser.uid,
                         ownerName = currentUser.displayName,
-                        ownerEmail = currentUser.email
+                        ownerEmail = currentUser.email,
+                        isMultiFamily = multiFamilyCheck.isChecked
                     ) { result ->
                         if (isFinishing || isDestroyed) return@createGroup
                         result.onSuccess {

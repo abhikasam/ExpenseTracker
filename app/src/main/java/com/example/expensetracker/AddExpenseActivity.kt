@@ -49,7 +49,8 @@ class AddExpenseActivity : AppCompatActivity() {
 
     private enum class EntryType { INDIVIDUAL, SHARED, SPLIT }
     private enum class SharedInputMode { AMOUNT, PERCENT }
-    private enum class SplitInputMode { EQUAL, AMOUNT, PERCENT }
+    private enum class PayerInputMode { BY_FAMILY, BY_MEMBER }
+    private enum class SplitInputMode { EQUAL, RATIO, AMOUNT, PERCENT }
 
     private var groupId: String = ""
     private var groupName: String = ""
@@ -58,11 +59,14 @@ class AddExpenseActivity : AppCompatActivity() {
     private var editingExpense: Expense? = null
     private var existingSharedItems: List<Expense> = emptyList()
     private var currentGroup: ExpenseGroup? = null
+    private var availableFamilies: List<GroupFamily> = emptyList()
+    private var familyBuckets: List<MultiFamilyHelper.FamilyBucket> = emptyList()
     private var availableMembers: List<GroupMember> = emptyList()
     private var selectedDateTime: Calendar = ExpenseDateTime.now()
     private var selectedSubcategory: String? = null
     private var selectedType: EntryType = EntryType.INDIVIDUAL
     private var sharedMode: SharedInputMode = SharedInputMode.AMOUNT
+    private var payerMode: PayerInputMode = PayerInputMode.BY_MEMBER
     private var splitMode: SplitInputMode = SplitInputMode.EQUAL
     private var suppressWatcher = false
 
@@ -76,9 +80,18 @@ class AddExpenseActivity : AppCompatActivity() {
     private val splitPayerInputs = linkedMapOf<String, EditText>()
     private val splitPayerRemoveBtns = linkedMapOf<String, ImageView>()
 
+    private val visibleFamilyPayerKeys = linkedSetOf<String>()
+    private val splitFamilyPayerRows = linkedMapOf<String, LinearLayout>()
+    private val splitFamilyPayerInputs = linkedMapOf<String, EditText>()
+    private val splitFamilyPayerRemoveBtns = linkedMapOf<String, ImageView>()
+    private val splitFamilyPayerCalcLabels = linkedMapOf<String, TextView>()
+
     private val splitMemberChecks = linkedMapOf<String, CheckBox>()
     private val splitShareInputs = linkedMapOf<String, EditText>()
     private val splitCalcLabels = linkedMapOf<String, TextView>()
+    private val splitFamilyChecks = linkedMapOf<String, CheckBox>()
+    private val splitFamilyRatioInputs = linkedMapOf<String, EditText>()
+    private val splitFamilyCalcLabels = linkedMapOf<String, TextView>()
 
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var titleText: TextView
@@ -108,12 +121,16 @@ class AddExpenseActivity : AppCompatActivity() {
     private lateinit var splitPayersCard: LinearLayout
     private lateinit var splitPayersTotalText: TextView
     private lateinit var splitPayersAddBtn: ImageView
+    private lateinit var splitPayersHintText: TextView
     private lateinit var splitPayersStatusText: TextView
+    private var payerByFamilyModeBtn: TextView? = null
+    private var payerByMemberModeBtn: TextView? = null
 
     private lateinit var splitCard: LinearLayout
     private lateinit var splitTotalText: TextView
     private lateinit var splitModeHintText: TextView
     private lateinit var splitEqualModeBtn: TextView
+    private lateinit var splitRatioModeBtn: TextView
     private lateinit var splitAmountModeBtn: TextView
     private lateinit var splitPercentModeBtn: TextView
     private lateinit var splitStatusText: TextView
@@ -189,6 +206,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 }
                 currentGroup = details.group
                 groupName = details.group.name
+                availableFamilies = details.families
 
                 if (isEditSharedMode) {
                     if (details.group.isPersonal) {
@@ -213,7 +231,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     }
                     editingExpense = found
                     availableMembers = details.members
-                    selectedType = if (details.group.isPersonal || details.members.size <= 1) {
+                    val hasMultipleFamilies = details.group.isMultiFamily && details.families.size > 1
+                    selectedType = if (details.group.isPersonal || (details.members.size <= 1 && !hasMultipleFamilies)) {
                         EntryType.INDIVIDUAL
                     } else {
                         EntryType.SPLIT
@@ -223,11 +242,37 @@ class AddExpenseActivity : AppCompatActivity() {
                     }
                 } else {
                     availableMembers = details.members
-                    selectedType = if (details.group.isPersonal || details.members.size <= 1) {
+                    val hasMultipleFamilies = details.group.isMultiFamily && details.families.size > 1
+                    selectedType = if (details.group.isPersonal || (details.members.size <= 1 && !hasMultipleFamilies)) {
                         EntryType.INDIVIDUAL
                     } else {
                         EntryType.SPLIT
                     }
+                    if (details.group.isMultiFamily) {
+                        splitMode = SplitInputMode.RATIO
+                    }
+                }
+                familyBuckets = if (details.group.isMultiFamily) {
+                    MultiFamilyHelper.buildFamilyBuckets(availableFamilies, availableMembers, includeEmptyFamilies = true)
+                } else {
+                    emptyList()
+                }
+                if (details.group.isMultiFamily && familyBuckets.isNotEmpty()) {
+                    if (isEditSingleMode && editingExpense != null) {
+                        val payersByMember = editingExpense!!.resolvedPayers
+                            .groupBy { it.memberId }
+                            .mapValues { it.value.sumOf { p -> p.amount } }
+                        val allEqualPerFamily = payersByMember.isNotEmpty() && familyBuckets.all { bucket ->
+                            val amts = bucket.members.map { payersByMember[it.id] ?: 0.0 }
+                            val active = amts.count { it > 0.009 }
+                            active == 0 || (active == bucket.members.size && (amts.max() - amts.min()) <= 0.02)
+                        }
+                        payerMode = if (allEqualPerFamily) PayerInputMode.BY_FAMILY else PayerInputMode.BY_MEMBER
+                    } else if (!isEditSharedMode) {
+                        payerMode = PayerInputMode.BY_FAMILY
+                    }
+                } else {
+                    payerMode = PayerInputMode.BY_MEMBER
                 }
 
                 if (availableMembers.isEmpty()) {
@@ -238,6 +283,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 createScreen()
                 updateTypeUi()
                 updateSharedModeUi()
+                updatePayerModeUi()
                 updateSplitModeUi()
                 updateSummaries()
             }.onFailure { error ->
@@ -612,17 +658,150 @@ class AddExpenseActivity : AppCompatActivity() {
         availableMembers.firstOrNull { ExpenseRowUi.isCurrentUser(currentGroup, it) }?.id
             ?: availableMembers.firstOrNull()?.id
 
-    private fun refreshSplitPayersVisibility() {
-        val showRemove = visiblePayerIds.size > 1
-        availableMembers.forEach { member ->
-            val visible = member.id in visiblePayerIds
-            splitPayerRows[member.id]?.visibility = if (visible) View.VISIBLE else View.GONE
-            splitPayerRemoveBtns[member.id]?.visibility = if (visible && showRemove) View.VISIBLE else View.GONE
+    private fun isMultiFamilyPayerUi(): Boolean =
+        currentGroup?.isMultiFamily == true && familyBuckets.isNotEmpty()
+
+    private fun defaultFamilyPayerKey(): String? {
+        val currentMemberId = defaultMemberId()
+        return familyBuckets.firstOrNull { bucket -> bucket.members.any { it.id == currentMemberId } }?.key
+            ?: familyBuckets.firstOrNull { it.members.isNotEmpty() }?.key
+            ?: familyBuckets.firstOrNull()?.key
+    }
+
+    private fun selectedTargetIdsForBucket(bucket: MultiFamilyHelper.FamilyBucket): List<String> =
+        if (bucket.members.isNotEmpty()) {
+            bucket.members.filter { splitMemberChecks[it.id]?.isChecked == true }.map { it.id }
+        } else if (bucket.family != null && splitFamilyChecks[bucket.key]?.isChecked == true) {
+            listOf(MultiFamilyHelper.familyTargetId(bucket.family.id))
+        } else {
+            emptyList()
         }
-        val hasRemaining = availableMembers.any { it.id !in visiblePayerIds }
+
+    private fun existingAmountForBucket(
+        bucket: MultiFamilyHelper.FamilyBucket,
+        existingById: Map<String, Double>
+    ): Double {
+        val memberSum = bucket.members.sumOf { existingById[it.id] ?: 0.0 }
+        val famAmt = bucket.family?.let { existingById[MultiFamilyHelper.familyTargetId(it.id)] ?: 0.0 } ?: 0.0
+        return memberSum + famAmt
+    }
+
+    private fun showAddFamiliesDialog(
+        title: String,
+        visibleKeys: Set<String>,
+        onAdd: (List<MultiFamilyHelper.FamilyBucket>) -> Unit
+    ) {
+        val remaining = familyBuckets.filter { it.key !in visibleKeys && (it.members.isNotEmpty() || it.family != null) }
+        if (remaining.isEmpty()) {
+            Toast.makeText(this, "All families are already added.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = remaining.map { it.name }.toTypedArray()
+        val checked = BooleanArray(remaining.size)
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Add") { _, _ ->
+                val selected = remaining.filterIndexed { idx, _ -> checked[idx] }
+                if (selected.isNotEmpty()) onAdd(selected)
+            }
+            .show()
+    }
+
+    private fun refreshSplitPayersVisibility() {
+        val byFamily = isMultiFamilyPayerUi() && payerMode == PayerInputMode.BY_FAMILY
+        val showMemberRemove = visiblePayerIds.size > 1
+        availableMembers.forEach { member ->
+            val visible = !byFamily && member.id in visiblePayerIds
+            splitPayerRows[member.id]?.visibility = if (visible) View.VISIBLE else View.GONE
+            splitPayerRemoveBtns[member.id]?.visibility = if (visible && showMemberRemove) View.VISIBLE else View.GONE
+        }
+        val showFamilyRemove = visibleFamilyPayerKeys.size > 1
+        familyBuckets.forEach { bucket ->
+            val visible = byFamily && bucket.key in visibleFamilyPayerKeys
+            splitFamilyPayerRows[bucket.key]?.visibility = if (visible) View.VISIBLE else View.GONE
+            splitFamilyPayerRemoveBtns[bucket.key]?.visibility = if (visible && showFamilyRemove) View.VISIBLE else View.GONE
+        }
+        val hasRemaining = if (byFamily) {
+            familyBuckets.any { it.key !in visibleFamilyPayerKeys }
+        } else {
+            availableMembers.any { it.id !in visiblePayerIds }
+        }
         if (::splitPayersAddBtn.isInitialized) {
             splitPayersAddBtn.visibility = if (hasRemaining) View.VISIBLE else View.GONE
         }
+    }
+
+    private fun switchPayerMode(target: PayerInputMode) {
+        if (payerMode == target || !isMultiFamilyPayerUi()) return
+        suppressWatcher = true
+        try {
+            splitPayerInputs.values.forEach { it.error = null }
+            splitFamilyPayerInputs.values.forEach { it.error = null }
+            if (target == PayerInputMode.BY_FAMILY) {
+                visibleFamilyPayerKeys.clear()
+                familyBuckets.forEach { bucket ->
+                    val sum = bucket.members.sumOf { m ->
+                        if (m.id in visiblePayerIds) {
+                            splitPayerInputs[m.id]?.text?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        } else 0.0
+                    }
+                    if (sum > 0.009) {
+                        visibleFamilyPayerKeys.add(bucket.key)
+                        splitFamilyPayerInputs[bucket.key]?.setText(formatEditableNumber(sum))
+                    } else {
+                        splitFamilyPayerInputs[bucket.key]?.setText("")
+                    }
+                }
+                if (visibleFamilyPayerKeys.isEmpty()) {
+                    defaultFamilyPayerKey()?.let { visibleFamilyPayerKeys.add(it) }
+                }
+            } else {
+                visiblePayerIds.clear()
+                familyBuckets.forEach { bucket ->
+                    if (bucket.key !in visibleFamilyPayerKeys) return@forEach
+                    val famAmt = splitFamilyPayerInputs[bucket.key]?.text?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    if (famAmt > 0.009 && bucket.members.isNotEmpty()) {
+                        allocateEqualPaise(famAmt, bucket.members).forEach { (mid, amt) ->
+                            visiblePayerIds.add(mid)
+                            splitPayerInputs[mid]?.setText(formatEditableNumber(amt))
+                        }
+                    }
+                }
+                if (visiblePayerIds.isEmpty()) {
+                    defaultMemberId()?.let { visiblePayerIds.add(it) }
+                }
+            }
+            payerMode = target
+        } finally {
+            suppressWatcher = false
+        }
+        updatePayerModeUi()
+        updateSummaries()
+    }
+
+    private fun updatePayerModeUi() {
+        val multiFam = isMultiFamilyPayerUi()
+        val byFamily = multiFam && payerMode == PayerInputMode.BY_FAMILY
+        payerByFamilyModeBtn?.apply {
+            background = if (byFamily) rounded(green, 9) else null
+            setTextColor(if (byFamily) Color.WHITE else ink)
+        }
+        payerByMemberModeBtn?.apply {
+            background = if (!byFamily) rounded(green, 9) else null
+            setTextColor(if (!byFamily) Color.WHITE else ink)
+        }
+        if (::splitPayersHintText.isInitialized) {
+            splitPayersHintText.text = if (byFamily) {
+                "Each family's paid amount is credited equally (1:1) to its members."
+            } else if (multiFam) {
+                "Track which member actually paid for within-family balances."
+            } else {
+                "Tap + to add more payers (amounts must match total)."
+            }
+        }
+        refreshSplitPayersVisibility()
     }
 
     private fun buildSplitPayersCard(
@@ -641,12 +820,23 @@ class AddExpenseActivity : AppCompatActivity() {
         splitPayersTotalText = label("Total: ₹0.00", 13f, green, true)
         headerRow.addView(splitPayersTotalText)
         splitPayersAddBtn = addMemberIconButton("Add payer") {
-            showAddMembersDialog("Add who paid", visiblePayerIds) { selected ->
-                selected.forEach { visiblePayerIds.add(it.id) }
-                refreshSplitPayersVisibility()
-                updateSummaries()
-                if (selected.size == 1) {
-                    splitPayerInputs[selected.first().id]?.requestFocus()
+            if (isMultiFamilyPayerUi() && payerMode == PayerInputMode.BY_FAMILY) {
+                showAddFamiliesDialog("Add paying family", visibleFamilyPayerKeys) { selected ->
+                    selected.forEach { visibleFamilyPayerKeys.add(it.key) }
+                    refreshSplitPayersVisibility()
+                    updateSummaries()
+                    if (selected.size == 1) {
+                        splitFamilyPayerInputs[selected.first().key]?.requestFocus()
+                    }
+                }
+            } else {
+                showAddMembersDialog("Add who paid", visiblePayerIds) { selected ->
+                    selected.forEach { visiblePayerIds.add(it.id) }
+                    refreshSplitPayersVisibility()
+                    updateSummaries()
+                    if (selected.size == 1) {
+                        splitPayerInputs[selected.first().id]?.requestFocus()
+                    }
                 }
             }
         }
@@ -654,12 +844,26 @@ class AddExpenseActivity : AppCompatActivity() {
             splitPayersAddBtn,
             LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(8) }
         )
-        cardView.addView(headerRow, margins(bottom = 6))
+        cardView.addView(headerRow, margins(bottom = 8))
 
-        cardView.addView(
-            label("Tap + to add more payers (amounts must match total).", 12f, muted, false),
-            margins(bottom = 14)
-        )
+        if (isMultiFamilyPayerUi()) {
+            val payerToggle = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                background = rounded(Color.rgb(239, 243, 240), 12)
+            }
+            payerByFamilyModeBtn = segmentTab("By family") { switchPayerMode(PayerInputMode.BY_FAMILY) }
+            payerByMemberModeBtn = segmentTab("By member") { switchPayerMode(PayerInputMode.BY_MEMBER) }
+            payerToggle.addView(payerByFamilyModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            payerToggle.addView(payerByMemberModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            cardView.addView(payerToggle, margins(bottom = 8))
+        } else {
+            payerByFamilyModeBtn = null
+            payerByMemberModeBtn = null
+        }
+
+        splitPayersHintText = label("Tap + to add more payers (amounts must match total).", 12f, muted, false)
+        cardView.addView(splitPayersHintText, margins(bottom = 14))
 
         visiblePayerIds.clear()
         val initialPayers = existingSplitPayersByMember.filter { it.value > 0.0 }.keys
@@ -667,6 +871,68 @@ class AddExpenseActivity : AppCompatActivity() {
             visiblePayerIds.addAll(initialPayers)
         } else {
             defaultMemberId()?.let { visiblePayerIds.add(it) }
+        }
+
+        visibleFamilyPayerKeys.clear()
+        if (isMultiFamilyPayerUi()) {
+            familyBuckets.forEach { bucket ->
+                val famSum = existingAmountForBucket(bucket, existingSplitPayersByMember)
+                if (famSum > 0.009) visibleFamilyPayerKeys.add(bucket.key)
+            }
+            if (visibleFamilyPayerKeys.isEmpty()) {
+                defaultFamilyPayerKey()?.let { visibleFamilyPayerKeys.add(it) }
+            }
+        }
+
+        splitFamilyPayerRows.clear()
+        splitFamilyPayerInputs.clear()
+        splitFamilyPayerRemoveBtns.clear()
+        splitFamilyPayerCalcLabels.clear()
+        if (isMultiFamilyPayerUi()) {
+            familyBuckets.forEach { bucket ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                row.addView(memberBadge(bucket.name), LinearLayout.LayoutParams(dp(38), dp(38)))
+                val nameCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), 0, dp(8), 0)
+                }
+                nameCol.addView(label(bucket.name, 14f, ink, true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                val calcLbl = label("", 11f, muted, false)
+                splitFamilyPayerCalcLabels[bucket.key] = calcLbl
+                nameCol.addView(calcLbl)
+                row.addView(nameCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                val field = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                    gravity = Gravity.END
+                    val famSum = existingAmountForBucket(bucket, existingSplitPayersByMember)
+                    if (famSum > 0.009) setText(formatEditableNumber(famSum))
+                    addTextChangedListener(watcher)
+                }
+                splitFamilyPayerInputs[bucket.key] = field
+                row.addView(field, LinearLayout.LayoutParams(dp(108), ViewGroup.LayoutParams.WRAP_CONTENT))
+                val removeBtn = removeMemberIconButton("Remove ${bucket.name} from payers") {
+                    suppressWatcher = true
+                    try {
+                        field.setText("")
+                        field.error = null
+                    } finally {
+                        suppressWatcher = false
+                    }
+                    visibleFamilyPayerKeys.remove(bucket.key)
+                    refreshSplitPayersVisibility()
+                    updateSummaries()
+                }
+                splitFamilyPayerRemoveBtns[bucket.key] = removeBtn
+                row.addView(removeBtn, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginStart = dp(4) })
+                splitFamilyPayerRows[bucket.key] = row
+                cardView.addView(row, margins(bottom = 10))
+            }
         }
 
         splitPayerRows.clear()
@@ -679,14 +945,18 @@ class AddExpenseActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(38), dp(38)))
-            row.addView(
-                label(baseName, 14f, ink, true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setPadding(dp(10), 0, dp(8), 0)
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            )
+            val nameCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, dp(8), 0)
+            }
+            nameCol.addView(label(baseName, 14f, ink, true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            if (isMultiFamilyPayerUi() && !member.family.isNullOrBlank()) {
+                nameCol.addView(label(member.family, 11f, muted, false))
+            }
+            row.addView(nameCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val field = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
                 gravity = Gravity.END
                 existingSplitPayersByMember[member.id]?.takeIf { it > 0.0 }?.let {
@@ -716,7 +986,7 @@ class AddExpenseActivity : AppCompatActivity() {
 
         splitPayersStatusText = label("Enter a total amount above.", 13f, muted, true)
         cardView.addView(splitPayersStatusText, margins(top = 4))
-        refreshSplitPayersVisibility()
+        updatePayerModeUi()
         return cardView
     }
 
@@ -743,9 +1013,13 @@ class AddExpenseActivity : AppCompatActivity() {
             background = rounded(Color.rgb(239, 243, 240), 12)
         }
         splitEqualModeBtn = segmentTab("Equal") { switchSplitMode(SplitInputMode.EQUAL) }
+        splitRatioModeBtn = segmentTab("Ratio") { switchSplitMode(SplitInputMode.RATIO) }
         splitAmountModeBtn = segmentTab("Amount (₹)") { switchSplitMode(SplitInputMode.AMOUNT) }
         splitPercentModeBtn = segmentTab("Percent (%)") { switchSplitMode(SplitInputMode.PERCENT) }
         modeToggle.addView(splitEqualModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (currentGroup?.isMultiFamily == true) {
+            modeToggle.addView(splitRatioModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
         modeToggle.addView(splitAmountModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         modeToggle.addView(splitPercentModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         cardView.addView(modeToggle, margins(bottom = 8))
@@ -756,64 +1030,213 @@ class AddExpenseActivity : AppCompatActivity() {
         splitMemberChecks.clear()
         splitShareInputs.clear()
         splitCalcLabels.clear()
+        splitFamilyChecks.clear()
+        splitFamilyRatioInputs.clear()
+        splitFamilyCalcLabels.clear()
         val hasExistingShares = existingSplitSharesByMember.isNotEmpty()
-        availableMembers.forEachIndexed { index, member ->
-            val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val check = CheckBox(this).apply {
-                buttonTintList = ColorStateList.valueOf(green)
-                isChecked = if (hasExistingShares) {
-                    (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
+        val isMultiFamilyGroup = currentGroup?.isMultiFamily == true && familyBuckets.isNotEmpty()
+
+        if (isMultiFamilyGroup) {
+            familyBuckets.forEachIndexed { fIdx, bucket ->
+                val famCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = rounded(Color.rgb(245, 248, 246), 13, Color.rgb(212, 226, 217))
+                }
+                val famHeader = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val canSelectBucket = bucket.members.isNotEmpty() || bucket.family != null
+                val anyMemberPreChecked = if (!canSelectBucket) {
+                    false
+                } else if (hasExistingShares) {
+                    existingAmountForBucket(bucket, existingSplitSharesByMember) > 0.0
                 } else {
                     true
                 }
-                setOnCheckedChangeListener { _, checked ->
-                    if (!suppressWatcher) {
-                        val field = splitShareInputs[member.id]
-                        if (!checked && field != null) {
+                val famCheck = CheckBox(this).apply {
+                    buttonTintList = ColorStateList.valueOf(green)
+                    isEnabled = canSelectBucket
+                    alpha = if (canSelectBucket) 1f else 0.4f
+                    isChecked = anyMemberPreChecked
+                    setOnCheckedChangeListener { _, checked ->
+                        if (!suppressWatcher) {
                             suppressWatcher = true
                             try {
-                                field.setText("")
-                                field.error = null
+                                bucket.members.forEach { m ->
+                                    splitMemberChecks[m.id]?.isChecked = checked
+                                    if (!checked) {
+                                        splitShareInputs[m.id]?.setText("")
+                                        splitShareInputs[m.id]?.error = null
+                                    }
+                                }
                             } finally {
                                 suppressWatcher = false
                             }
+                            updateSplitModeUi()
+                            updateSummaries()
                         }
-                        updateSplitModeUi()
-                        updateSummaries()
                     }
                 }
-            }
-            splitMemberChecks[member.id] = check
-            row.addView(check, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
-            row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(36), dp(36)))
+                splitFamilyChecks[bucket.key] = famCheck
+                famHeader.addView(famCheck, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
 
-            val nameColumn = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(9), 0, dp(8), 0)
-            }
-            nameColumn.addView(label(baseName, 14f, ink, true).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            val calcLabel = label("", 11f, muted, false).apply { visibility = View.GONE }
-            splitCalcLabels[member.id] = calcLabel
-            nameColumn.addView(calcLabel)
-            row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-            val shareField = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
-                gravity = Gravity.END
-                existingSplitSharesByMember[member.id]?.takeIf { it > 0.0 }?.let {
-                    setText(formatEditableNumber(it))
+                val famTitleCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(4), 0, dp(8), 0)
                 }
-                addTextChangedListener(watcher)
+                famTitleCol.addView(label(bucket.name, 14f, ink, true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                val famCalc = label("", 11f, green, true)
+                splitFamilyCalcLabels[bucket.key] = famCalc
+                famTitleCol.addView(famCalc)
+                famHeader.addView(famTitleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                val famRatioField = input("1", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                    gravity = Gravity.END
+                    setText(formatEditableNumber(bucket.effectiveRatio))
+                    addTextChangedListener(watcher)
+                }
+                splitFamilyRatioInputs[bucket.key] = famRatioField
+                famHeader.addView(famRatioField, LinearLayout.LayoutParams(dp(86), ViewGroup.LayoutParams.WRAP_CONTENT))
+                famCard.addView(famHeader, margins(bottom = if (bucket.members.isEmpty()) 2 else 6))
+                if (bucket.members.isEmpty()) {
+                    famCard.addView(label("Included as a family (no individual members yet).", 11.5f, muted, false))
+                }
+
+                bucket.members.forEachIndexed { mIdx, member ->
+                    val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(18), 0, 0, 0)
+                    }
+                    val check = CheckBox(this).apply {
+                        buttonTintList = ColorStateList.valueOf(green)
+                        isChecked = if (hasExistingShares) {
+                            (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
+                        } else {
+                            true
+                        }
+                        setOnCheckedChangeListener { _, checked ->
+                            if (!suppressWatcher) {
+                                if (!checked) {
+                                    suppressWatcher = true
+                                    try {
+                                        splitShareInputs[member.id]?.setText("")
+                                        splitShareInputs[member.id]?.error = null
+                                    } finally {
+                                        suppressWatcher = false
+                                    }
+                                }
+                                suppressWatcher = true
+                                try {
+                                    splitFamilyChecks[bucket.key]?.isChecked =
+                                        bucket.members.any { splitMemberChecks[it.id]?.isChecked == true }
+                                } finally {
+                                    suppressWatcher = false
+                                }
+                                updateSplitModeUi()
+                                updateSummaries()
+                            }
+                        }
+                    }
+                    splitMemberChecks[member.id] = check
+                    row.addView(check, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) })
+                    row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(30), dp(30)))
+
+                    val nameColumn = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(8), 0, dp(6), 0)
+                    }
+                    nameColumn.addView(label(baseName, 13.5f, ink, true).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    val calcLabel = label("", 11f, muted, false)
+                    splitCalcLabels[member.id] = calcLabel
+                    nameColumn.addView(calcLabel)
+                    row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                    val shareField = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                        gravity = Gravity.END
+                        existingSplitSharesByMember[member.id]?.takeIf { it > 0.0 }?.let {
+                            setText(formatEditableNumber(it))
+                        }
+                        addTextChangedListener(watcher)
+                    }
+                    splitShareInputs[member.id] = shareField
+                    row.addView(shareField, LinearLayout.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT))
+                    famCard.addView(row, margins(bottom = if (mIdx == bucket.members.lastIndex) 0 else 6))
+                }
+                cardView.addView(famCard, margins(bottom = if (fIdx == familyBuckets.lastIndex) 14 else 9))
             }
-            splitShareInputs[member.id] = shareField
-            row.addView(shareField, LinearLayout.LayoutParams(dp(106), ViewGroup.LayoutParams.WRAP_CONTENT))
-            cardView.addView(row, margins(bottom = if (index == availableMembers.lastIndex) 14 else 10))
+        } else {
+            availableMembers.forEachIndexed { index, member ->
+                val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val check = CheckBox(this).apply {
+                    buttonTintList = ColorStateList.valueOf(green)
+                    isChecked = if (hasExistingShares) {
+                        (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
+                    } else {
+                        true
+                    }
+                    setOnCheckedChangeListener { _, checked ->
+                        if (!suppressWatcher) {
+                            val field = splitShareInputs[member.id]
+                            if (!checked && field != null) {
+                                suppressWatcher = true
+                                try {
+                                    field.setText("")
+                                    field.error = null
+                                } finally {
+                                    suppressWatcher = false
+                                }
+                            }
+                            updateSplitModeUi()
+                            updateSummaries()
+                        }
+                    }
+                }
+                splitMemberChecks[member.id] = check
+                row.addView(check, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
+                row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(36), dp(36)))
+
+                val nameColumn = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(9), 0, dp(8), 0)
+                }
+                nameColumn.addView(label(baseName, 14f, ink, true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                val calcLabel = label("", 11f, muted, false).apply { visibility = View.GONE }
+                splitCalcLabels[member.id] = calcLabel
+                nameColumn.addView(calcLabel)
+                row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                val shareField = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                    gravity = Gravity.END
+                    if (splitMode == SplitInputMode.RATIO && existingSplitSharesByMember.isEmpty()) {
+                        setText(formatEditableNumber(member.splitRatio))
+                    } else {
+                        existingSplitSharesByMember[member.id]?.takeIf { it > 0.0 }?.let {
+                            setText(formatEditableNumber(it))
+                        }
+                    }
+                    addTextChangedListener(watcher)
+                }
+                splitShareInputs[member.id] = shareField
+                row.addView(shareField, LinearLayout.LayoutParams(dp(106), ViewGroup.LayoutParams.WRAP_CONTENT))
+                cardView.addView(row, margins(bottom = if (index == availableMembers.lastIndex) 14 else 10))
+            }
         }
 
         splitStatusText = label("Select members to split among.", 13f, muted, true)
@@ -858,7 +1281,11 @@ class AddExpenseActivity : AppCompatActivity() {
     }
 
     private val isSinglePersonGroup: Boolean
-        get() = currentGroup?.isPersonal == true || availableMembers.size <= 1
+        get() {
+            if (currentGroup?.isPersonal == true) return true
+            val hasMultipleFamilies = currentGroup?.isMultiFamily == true && availableFamilies.size > 1
+            return availableMembers.size <= 1 && !hasMultipleFamilies
+        }
 
     private fun updateTypeUi() {
         val singlePerson = isSinglePersonGroup
@@ -923,24 +1350,66 @@ class AddExpenseActivity : AppCompatActivity() {
         sharedCalcLabels.values.forEach { it.visibility = if (isPercent) View.VISIBLE else View.GONE }
     }
 
+    private fun isMultiFamilySplitUi(): Boolean =
+        currentGroup?.isMultiFamily == true && familyBuckets.isNotEmpty()
+
     private fun switchSplitMode(target: SplitInputMode) {
         if (splitMode == target) return
         val previous = splitMode
         val total = amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0
         val checkedMembers = availableMembers.filter { splitMemberChecks[it.id]?.isChecked == true }
+        val multiFam = isMultiFamilySplitUi()
         suppressWatcher = true
         try {
             splitShareInputs.values.forEach { it.error = null }
+            splitFamilyRatioInputs.values.forEach { it.error = null }
             when (target) {
                 SplitInputMode.EQUAL -> {
                     // Shares are auto-calculated in updateSummaries()
                 }
+                SplitInputMode.RATIO -> {
+                    if (multiFam) {
+                        familyBuckets.forEach { bucket ->
+                            val field = splitFamilyRatioInputs[bucket.key]
+                            if (field != null && field.text.toString().trim().isEmpty()) {
+                                field.setText(formatEditableNumber(bucket.effectiveRatio))
+                            }
+                        }
+                    } else {
+                        checkedMembers.forEach { m ->
+                            splitShareInputs[m.id]?.setText(formatEditableNumber(m.splitRatio))
+                        }
+                    }
+                }
                 SplitInputMode.AMOUNT -> {
-                    if (previous == SplitInputMode.PERCENT) {
+                    if (multiFam && (previous == SplitInputMode.RATIO || previous == SplitInputMode.EQUAL) && total > 0.0) {
+                        val activeFamilies = familyBuckets.mapNotNull { bucket ->
+                            val sel = bucket.members.filter { splitMemberChecks[it.id]?.isChecked == true }
+                            if (sel.isEmpty()) null else {
+                                val r = if (previous == SplitInputMode.EQUAL) 1.0 else {
+                                    splitFamilyRatioInputs[bucket.key]?.text?.toString()?.trim()?.toDoubleOrNull()
+                                        ?: bucket.effectiveRatio
+                                }
+                                sel to r
+                            }
+                        }
+                        MultiFamilyHelper.allocateFamilyRatioPaise(total, activeFamilies).forEach { (id, amt) ->
+                            splitShareInputs[id]?.setText(formatEditableNumber(amt))
+                        }
+                    } else if (previous == SplitInputMode.PERCENT) {
                         checkedMembers.forEach { m ->
                             val pct = splitShareInputs[m.id]?.text?.toString()?.trim()?.toDoubleOrNull()
                             if (pct != null && pct > 0.0 && total > 0.0) {
                                 splitShareInputs[m.id]?.setText(formatEditableNumber((total * pct) / 100.0))
+                            }
+                        }
+                    } else if (previous == SplitInputMode.RATIO && total > 0.0) {
+                        val ratios = checkedMembers.map { m ->
+                            m to (splitShareInputs[m.id]?.text?.toString()?.trim()?.toDoubleOrNull() ?: m.splitRatio)
+                        }.filter { it.second > 0.0 }
+                        if (ratios.isNotEmpty()) {
+                            allocateRatioPaise(total, ratios).forEach { (id, amt) ->
+                                splitShareInputs[id]?.setText(formatEditableNumber(amt))
                             }
                         }
                     } else if (previous == SplitInputMode.EQUAL && total > 0.0 && checkedMembers.isNotEmpty()) {
@@ -950,11 +1419,36 @@ class AddExpenseActivity : AppCompatActivity() {
                     }
                 }
                 SplitInputMode.PERCENT -> {
-                    if (previous == SplitInputMode.AMOUNT && total > 0.0) {
+                    if (multiFam && (previous == SplitInputMode.RATIO || previous == SplitInputMode.EQUAL)) {
+                        val activeFamilies = familyBuckets.mapNotNull { bucket ->
+                            val sel = bucket.members.filter { splitMemberChecks[it.id]?.isChecked == true }
+                            if (sel.isEmpty()) null else {
+                                val r = if (previous == SplitInputMode.EQUAL) 1.0 else {
+                                    splitFamilyRatioInputs[bucket.key]?.text?.toString()?.trim()?.toDoubleOrNull()
+                                        ?: bucket.effectiveRatio
+                                }
+                                sel to r
+                            }
+                        }
+                        val pctAlloc = MultiFamilyHelper.allocateFamilyRatioPaise(100.0, activeFamilies)
+                        pctAlloc.forEach { (id, pct) ->
+                            splitShareInputs[id]?.setText(formatEditableNumber(pct))
+                        }
+                    } else if (previous == SplitInputMode.AMOUNT && total > 0.0) {
                         checkedMembers.forEach { m ->
                             val amt = splitShareInputs[m.id]?.text?.toString()?.trim()?.toDoubleOrNull()
                             if (amt != null && amt > 0.0) {
                                 splitShareInputs[m.id]?.setText(formatEditableNumber((amt / total) * 100.0))
+                            }
+                        }
+                    } else if (previous == SplitInputMode.RATIO) {
+                        val ratios = checkedMembers.map { m ->
+                            m to (splitShareInputs[m.id]?.text?.toString()?.trim()?.toDoubleOrNull() ?: m.splitRatio)
+                        }
+                        val sum = ratios.sumOf { it.second.coerceAtLeast(0.0) }
+                        if (sum > 0.0) {
+                            ratios.forEach { (m, r) ->
+                                splitShareInputs[m.id]?.setText(formatEditableNumber((r.coerceAtLeast(0.0) / sum) * 100.0))
                             }
                         }
                     } else if (previous == SplitInputMode.EQUAL && checkedMembers.isNotEmpty()) {
@@ -979,27 +1473,71 @@ class AddExpenseActivity : AppCompatActivity() {
             tab.setTextColor(if (active) Color.WHITE else ink)
         }
         style(splitEqualModeBtn, splitMode == SplitInputMode.EQUAL)
+        style(splitRatioModeBtn, splitMode == SplitInputMode.RATIO)
         style(splitAmountModeBtn, splitMode == SplitInputMode.AMOUNT)
         style(splitPercentModeBtn, splitMode == SplitInputMode.PERCENT)
 
+        val multiFam = isMultiFamilySplitUi()
         splitModeHintText.text = when (splitMode) {
-            SplitInputMode.EQUAL -> "Selected people owe an equal share of the total."
+            SplitInputMode.EQUAL -> if (multiFam) {
+                "Split equally across selected families, and 1:1 among members inside each family."
+            } else {
+                "Selected people owe an equal share of the total."
+            }
+            SplitInputMode.RATIO -> if (multiFam) {
+                "Each family uses its ratio below. Inside each family, members split 1:1."
+            } else {
+                "Total is split proportionally using each member's ratio."
+            }
             SplitInputMode.AMOUNT -> "Shares must add up to the total amount."
             SplitInputMode.PERCENT -> "Percentages must add up to 100%."
         }
 
-        availableMembers.forEach { member ->
-            val checked = splitMemberChecks[member.id]?.isChecked == true
-            val field = splitShareInputs[member.id] ?: return@forEach
-            val editable = checked && splitMode != SplitInputMode.EQUAL
-            field.isEnabled = editable
-            field.alpha = if (checked) 1f else 0.45f
-            field.hint = when {
-                splitMode == SplitInputMode.PERCENT -> "0%"
-                else -> "0.00"
+        if (multiFam) {
+            val showFamRatio = splitMode == SplitInputMode.RATIO
+            val showMemberField = splitMode == SplitInputMode.AMOUNT || splitMode == SplitInputMode.PERCENT
+            familyBuckets.forEach { bucket ->
+                val anyChecked = selectedTargetIdsForBucket(bucket).isNotEmpty()
+                splitFamilyRatioInputs[bucket.key]?.apply {
+                    visibility = if (showFamRatio) View.VISIBLE else View.GONE
+                    isEnabled = anyChecked && showFamRatio
+                    alpha = if (anyChecked) 1f else 0.45f
+                }
+                splitFamilyCalcLabels[bucket.key]?.visibility = View.VISIBLE
             }
-            splitCalcLabels[member.id]?.visibility =
-                if (splitMode == SplitInputMode.PERCENT && checked) View.VISIBLE else View.GONE
+            availableMembers.forEach { member ->
+                val checked = splitMemberChecks[member.id]?.isChecked == true
+                splitShareInputs[member.id]?.apply {
+                    visibility = if (showMemberField) View.VISIBLE else View.GONE
+                    isEnabled = checked && showMemberField
+                    alpha = if (checked) 1f else 0.45f
+                    hint = if (splitMode == SplitInputMode.PERCENT) "0%" else "0.00"
+                }
+                splitCalcLabels[member.id]?.visibility = if (checked && !showMemberField || (checked && splitMode == SplitInputMode.PERCENT)) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+            }
+        } else {
+            availableMembers.forEach { member ->
+                val checked = splitMemberChecks[member.id]?.isChecked == true
+                val field = splitShareInputs[member.id] ?: return@forEach
+                val editable = checked && splitMode != SplitInputMode.EQUAL
+                field.isEnabled = editable
+                field.alpha = if (checked) 1f else 0.45f
+                field.hint = when (splitMode) {
+                    SplitInputMode.PERCENT -> "0%"
+                    SplitInputMode.RATIO -> "1"
+                    else -> "0.00"
+                }
+                splitCalcLabels[member.id]?.visibility =
+                    if ((splitMode == SplitInputMode.PERCENT || splitMode == SplitInputMode.RATIO) && checked) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
+            }
         }
     }
 
@@ -1014,14 +1552,35 @@ class AddExpenseActivity : AppCompatActivity() {
         splitPayersTotalText.text = "Total: ₹${formatAmount(total.coerceAtLeast(0.0))}"
         var sum = 0.0
         var hasInvalid = false
-        splitPayerInputs.forEach { (memberId, field) ->
-            if (memberId !in visiblePayerIds) return@forEach
-            val raw = field.text.toString().trim()
-            val value = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
-                hasInvalid = true; 0.0
+        if (isMultiFamilyPayerUi() && payerMode == PayerInputMode.BY_FAMILY) {
+            familyBuckets.forEach { bucket ->
+                if (bucket.key !in visibleFamilyPayerKeys) return@forEach
+                val raw = splitFamilyPayerInputs[bucket.key]?.text?.toString()?.trim().orEmpty()
+                val value = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                    hasInvalid = true; 0.0
+                }
+                if (value < 0.0) hasInvalid = true
+                val clean = value.coerceAtLeast(0.0)
+                sum += clean
+                val count = bucket.members.size
+                val labelText = when {
+                    count == 0 -> "Paid as family"
+                    count == 1 -> "1 member"
+                    clean > 0.0 -> "$count members · ₹${formatAmount(clean / count)} each paid"
+                    else -> "$count members · paid equally"
+                }
+                splitFamilyPayerCalcLabels[bucket.key]?.text = labelText
             }
-            if (value < 0.0) hasInvalid = true
-            sum += value.coerceAtLeast(0.0)
+        } else {
+            splitPayerInputs.forEach { (memberId, field) ->
+                if (memberId !in visiblePayerIds) return@forEach
+                val raw = field.text.toString().trim()
+                val value = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                    hasInvalid = true; 0.0
+                }
+                if (value < 0.0) hasInvalid = true
+                sum += value.coerceAtLeast(0.0)
+            }
         }
         applyAmountStatus(splitPayersStatusText, total, sum, hasInvalid)
     }
@@ -1054,9 +1613,79 @@ class AddExpenseActivity : AppCompatActivity() {
     private fun updateSplitSummary(total: Double) {
         splitTotalText.text = "Total: ₹${formatAmount(total.coerceAtLeast(0.0))}"
         val checkedMembers = availableMembers.filter { splitMemberChecks[it.id]?.isChecked == true }
-        if (checkedMembers.isEmpty()) {
-            splitStatusText.text = "Select at least one person to split with."
+        val anySelectedFamily = isMultiFamilySplitUi() &&
+            familyBuckets.any { selectedTargetIdsForBucket(it).isNotEmpty() }
+        if (checkedMembers.isEmpty() && !anySelectedFamily) {
+            splitStatusText.text = "Select at least one family or person to split with."
             splitStatusText.setTextColor(red)
+            return
+        }
+
+        if (isMultiFamilySplitUi() && (splitMode == SplitInputMode.EQUAL || splitMode == SplitInputMode.RATIO)) {
+            var hasInvalid = false
+            val familyPairs = mutableListOf<Pair<MultiFamilyHelper.FamilyBucket, Double>>()
+            familyBuckets.forEach { bucket ->
+                val targetIds = selectedTargetIdsForBucket(bucket)
+                if (targetIds.isEmpty()) {
+                    splitFamilyCalcLabels[bucket.key]?.text = "Excluded"
+                    return@forEach
+                }
+                val ratio = if (splitMode == SplitInputMode.EQUAL) {
+                    1.0
+                } else {
+                    val raw = splitFamilyRatioInputs[bucket.key]?.text?.toString()?.trim().orEmpty()
+                    val v = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                        hasInvalid = true; 0.0
+                    }
+                    if (v < 0.0) hasInvalid = true
+                    v.coerceAtLeast(0.0)
+                }
+                familyPairs += bucket to ratio
+            }
+            val activeInputs = familyPairs.mapNotNull { (bucket, r) ->
+                val targetIds = selectedTargetIdsForBucket(bucket)
+                if (targetIds.isEmpty() || r <= 0.0) null else targetIds to r
+            }
+            val allocated = if (total > 0.0 && activeInputs.isNotEmpty()) {
+                MultiFamilyHelper.allocateFamilyTargetRatioPaise(total, activeInputs)
+            } else {
+                emptyMap()
+            }
+            familyBuckets.forEach { bucket ->
+                val targetIds = selectedTargetIdsForBucket(bucket)
+                if (targetIds.isEmpty()) return@forEach
+                val famTotal = targetIds.sumOf { allocated[it] ?: 0.0 }
+                val suffix = if (bucket.members.size > 1 && targetIds.size > 1) " · 1:1 inside" else ""
+                splitFamilyCalcLabels[bucket.key]?.text = "₹${formatAmount(famTotal)}$suffix"
+                bucket.members.filter { splitMemberChecks[it.id]?.isChecked == true }.forEach { m ->
+                    splitCalcLabels[m.id]?.text = "₹${formatAmount(allocated[m.id] ?: 0.0)}"
+                }
+            }
+            val ratioSum = familyPairs.sumOf { it.second }
+            when {
+                total <= 0.0 -> {
+                    splitStatusText.text = "Enter a total amount greater than zero."
+                    splitStatusText.setTextColor(muted)
+                }
+                hasInvalid -> {
+                    splitStatusText.text = "Enter valid non-negative family ratios."
+                    splitStatusText.setTextColor(red)
+                }
+                ratioSum <= 0.0 -> {
+                    splitStatusText.text = "Enter at least one family ratio greater than zero."
+                    splitStatusText.setTextColor(red)
+                }
+                splitMode == SplitInputMode.EQUAL -> {
+                    splitStatusText.text =
+                        "✓ ${familyPairs.size} ${if (familyPairs.size == 1) "family" else "families"} · ₹${formatAmount(total / familyPairs.size)} per family"
+                    splitStatusText.setTextColor(green)
+                }
+                else -> {
+                    splitStatusText.text =
+                        "✓ Ratio total ${formatEditableNumber(ratioSum)} across ${familyPairs.size} ${if (familyPairs.size == 1) "family" else "families"}"
+                    splitStatusText.setTextColor(green)
+                }
+            }
             return
         }
 
@@ -1094,6 +1723,31 @@ class AddExpenseActivity : AppCompatActivity() {
             if (value < 0.0) hasInvalid = true
             parsed[member.id] = value.coerceAtLeast(0.0)
         }
+        if (isMultiFamilySplitUi() && splitMode == SplitInputMode.PERCENT) {
+            // Update family header subtotals for percent mode too
+            val pctSumTmp = checkedMembers.sumOf {
+                splitShareInputs[it.id]?.text?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            }
+            if (pctSumTmp >= 0.0) {
+                familyBuckets.forEach { bucket ->
+                    val sel = bucket.members.filter { splitMemberChecks[it.id]?.isChecked == true }
+                    val famAmt = sel.sumOf {
+                        val p = splitShareInputs[it.id]?.text?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        if (total > 0.0) (total * p) / 100.0 else 0.0
+                    }
+                    splitFamilyCalcLabels[bucket.key]?.text = if (sel.isEmpty()) "Excluded" else "₹${formatAmount(famAmt)}"
+                }
+            }
+        } else if (isMultiFamilySplitUi() && splitMode == SplitInputMode.AMOUNT) {
+            familyBuckets.forEach { bucket ->
+                val sel = bucket.members.filter { splitMemberChecks[it.id]?.isChecked == true }
+                val famAmt = sel.sumOf {
+                    splitShareInputs[it.id]?.text?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                }
+                splitFamilyCalcLabels[bucket.key]?.text = if (sel.isEmpty()) "Excluded" else "₹${formatAmount(famAmt)}"
+            }
+        }
+
         if (splitMode == SplitInputMode.PERCENT) {
             val pctSum = parsed.values.sum()
             parsed.forEach { (id, pct) ->
@@ -1101,6 +1755,36 @@ class AddExpenseActivity : AppCompatActivity() {
                 splitCalcLabels[id]?.text = "₹${formatAmount(share)}"
             }
             applyPercentStatus(splitStatusText, total, pctSum, hasInvalid)
+        } else if (splitMode == SplitInputMode.RATIO) {
+            val ratioSum = parsed.values.sum()
+            val pairs = checkedMembers.map { m -> m to (parsed[m.id] ?: 0.0) }.filter { it.second > 0.0 }
+            val allocated = if (total > 0.0 && ratioSum > 0.0) {
+                allocateRatioPaise(total, pairs).toMap()
+            } else {
+                emptyMap()
+            }
+            checkedMembers.forEach { m ->
+                splitCalcLabels[m.id]?.text = "₹${formatAmount(allocated[m.id] ?: 0.0)}"
+            }
+            when {
+                total <= 0.0 -> {
+                    splitStatusText.text = "Enter a total amount greater than zero."
+                    splitStatusText.setTextColor(muted)
+                }
+                hasInvalid -> {
+                    splitStatusText.text = "Enter valid non-negative ratios."
+                    splitStatusText.setTextColor(red)
+                }
+                ratioSum <= 0.0 -> {
+                    splitStatusText.text = "Enter at least one ratio greater than zero."
+                    splitStatusText.setTextColor(red)
+                }
+                else -> {
+                    splitStatusText.text =
+                        "✓ Ratio total ${formatEditableNumber(ratioSum)} · ₹${formatAmount(total)} split proportionally"
+                    splitStatusText.setTextColor(green)
+                }
+            }
         } else {
             applyAmountStatus(splitStatusText, total, parsed.values.sum(), hasInvalid)
         }
@@ -1199,18 +1883,42 @@ class AddExpenseActivity : AppCompatActivity() {
 
         val payers = mutableListOf<SplitShare>()
         var payerSum = 0.0
-        for (member in availableMembers) {
-            if (member.id !in visiblePayerIds) continue
-            val field = splitPayerInputs[member.id] ?: continue
-            val raw = field.text.toString().trim()
-            val paid = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
-                field.error = "Enter a valid amount"; return
+        if (isMultiFamilyPayerUi() && payerMode == PayerInputMode.BY_FAMILY) {
+            for (bucket in familyBuckets) {
+                if (bucket.key !in visibleFamilyPayerKeys) continue
+                val field = splitFamilyPayerInputs[bucket.key] ?: continue
+                val raw = field.text.toString().trim()
+                val paid = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                    field.error = "Enter a valid amount"; return
+                }
+                if (paid < 0.0) {
+                    field.error = "Enter a valid amount"; return
+                }
+                payerSum += paid
+                if (paid > 0.0) {
+                    if (bucket.members.isNotEmpty()) {
+                        allocateEqualPaise(paid, bucket.members).forEach { (memberId, equalAmt) ->
+                            if (equalAmt > 0.0) payers += SplitShare(memberId, equalAmt)
+                        }
+                    } else if (bucket.family != null) {
+                        payers += SplitShare(MultiFamilyHelper.familyTargetId(bucket.family.id), paid)
+                    }
+                }
             }
-            if (paid < 0.0) {
-                field.error = "Enter a valid amount"; return
+        } else {
+            for (member in availableMembers) {
+                if (member.id !in visiblePayerIds) continue
+                val field = splitPayerInputs[member.id] ?: continue
+                val raw = field.text.toString().trim()
+                val paid = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                    field.error = "Enter a valid amount"; return
+                }
+                if (paid < 0.0) {
+                    field.error = "Enter a valid amount"; return
+                }
+                payerSum += paid
+                if (paid > 0.0) payers += SplitShare(member.id, paid)
             }
-            payerSum += paid
-            if (paid > 0.0) payers += SplitShare(member.id, paid)
         }
         if (payers.isEmpty() || abs(payerSum - total) > MATCH_TOLERANCE) {
             updateSplitPayersSummary(total)
@@ -1221,21 +1929,94 @@ class AddExpenseActivity : AppCompatActivity() {
             ).show()
             return
         }
-        val primaryPayerShare = payers.maxByOrNull { it.amount }!!
-        val primaryPayer = availableMembers.firstOrNull { it.id == primaryPayerShare.memberId } ?: return
+        val primaryRealPayer = payers
+            .filter { !MultiFamilyHelper.isFamilyTargetId(it.memberId) }
+            .maxByOrNull { it.amount }
+        val primaryPayer = primaryRealPayer?.let { s -> availableMembers.firstOrNull { it.id == s.memberId } }
+            ?: defaultMemberId()?.let { id -> availableMembers.firstOrNull { it.id == id } }
+            ?: return
 
         val checkedMembers = availableMembers.filter { splitMemberChecks[it.id]?.isChecked == true }
-        if (checkedMembers.isEmpty()) {
-            splitStatusText.text = "Select at least one person to split with."
+        val anySelectedFamily = isMultiFamilySplitUi() &&
+            familyBuckets.any { selectedTargetIdsForBucket(it).isNotEmpty() }
+        if (checkedMembers.isEmpty() && !anySelectedFamily) {
+            splitStatusText.text = "Select at least one family or person to split with."
             splitStatusText.setTextColor(red)
             return
         }
 
         val shares: List<SplitShare> = when (splitMode) {
             SplitInputMode.EQUAL -> {
-                allocateEqualPaise(total, checkedMembers)
-                    .map { (memberId, amt) -> SplitShare(memberId, amt) }
-                    .filter { it.amount > 0.0 }
+                if (isMultiFamilySplitUi()) {
+                    val activeFamilies = familyBuckets.mapNotNull { bucket ->
+                        val targetIds = selectedTargetIdsForBucket(bucket)
+                        if (targetIds.isEmpty()) null else targetIds to 1.0
+                    }
+                    MultiFamilyHelper.allocateFamilyTargetRatioPaise(total, activeFamilies)
+                        .map { (targetId, amt) -> SplitShare(targetId, amt) }
+                        .filter { it.amount > 0.0 }
+                } else {
+                    allocateEqualPaise(total, checkedMembers)
+                        .map { (memberId, amt) -> SplitShare(memberId, amt) }
+                        .filter { it.amount > 0.0 }
+                }
+            }
+            SplitInputMode.RATIO -> {
+                if (isMultiFamilySplitUi()) {
+                    val activeFamilies = mutableListOf<Pair<List<String>, Double>>()
+                    var ratioSum = 0.0
+                    for (bucket in familyBuckets) {
+                        val targetIds = selectedTargetIdsForBucket(bucket)
+                        if (targetIds.isEmpty()) continue
+                        val field = splitFamilyRatioInputs[bucket.key] ?: continue
+                        val raw = field.text.toString().trim()
+                        val ratio = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                            field.error = "Enter a valid ratio"; return
+                        }
+                        if (ratio < 0.0) {
+                            field.error = "Enter a valid ratio"; return
+                        }
+                        ratioSum += ratio
+                        if (ratio > 0.0) activeFamilies += targetIds to ratio
+                    }
+                    if (activeFamilies.isEmpty() || ratioSum <= 0.0) {
+                        updateSplitSummary(total)
+                        Toast.makeText(
+                            this,
+                            "Enter at least one family ratio greater than zero.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return
+                    }
+                    MultiFamilyHelper.allocateFamilyTargetRatioPaise(total, activeFamilies)
+                        .map { (id, amt) -> SplitShare(id, amt) }
+                        .filter { it.amount > 0.0 }
+                } else {
+                    val nonZero = mutableListOf<Pair<GroupMember, Double>>()
+                    var ratioSum = 0.0
+                    for (member in checkedMembers) {
+                        val field = splitShareInputs[member.id] ?: continue
+                        val raw = field.text.toString().trim()
+                        val ratio = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
+                            field.error = "Enter a valid ratio"; return
+                        }
+                        if (ratio < 0.0) {
+                            field.error = "Enter a valid ratio"; return
+                        }
+                        ratioSum += ratio
+                        if (ratio > 0.0) nonZero += member to ratio
+                    }
+                    if (nonZero.isEmpty() || ratioSum <= 0.0) {
+                        updateSplitSummary(total)
+                        Toast.makeText(
+                            this,
+                            "Enter at least one ratio greater than zero.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return
+                    }
+                    allocateRatioPaise(total, nonZero).map { (id, amt) -> SplitShare(id, amt) }
+                }
             }
             SplitInputMode.PERCENT -> {
                 val nonZero = mutableListOf<Pair<GroupMember, Double>>()
@@ -1574,6 +2355,21 @@ class AddExpenseActivity : AppCompatActivity() {
             result[member.id] = paise / 100.0
         }
         return result
+    }
+
+    private fun allocateRatioPaise(total: Double, membersWithRatio: List<Pair<GroupMember, Double>>): List<Pair<String, Double>> {
+        val totalPaise = (total * 100.0).roundToLong()
+        val ratioSum = membersWithRatio.sumOf { it.second }.coerceAtLeast(0.00001)
+        var allocated = 0L
+        return membersWithRatio.mapIndexed { index, (member, ratio) ->
+            val paise = if (index == membersWithRatio.lastIndex) {
+                (totalPaise - allocated).coerceAtLeast(0L)
+            } else {
+                ((totalPaise * ratio) / ratioSum).roundToLong()
+            }
+            allocated += paise
+            member.id to (paise / 100.0)
+        }
     }
 
     private fun allocatePercentPaise(total: Double, membersWithPercent: List<Pair<GroupMember, Double>>): List<Pair<String, Double>> {

@@ -1,0 +1,572 @@
+package com.example.expensetracker
+
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.firebase.auth.FirebaseAuth
+import java.util.Locale
+import kotlin.math.abs
+
+class FamilyDetailsActivity : AppCompatActivity() {
+    companion object {
+        const val EXTRA_GROUP_ID = "expense_group_id"
+        const val EXTRA_GROUP_NAME = "expense_group_name"
+        const val EXTRA_FAMILY_KEY = "family_key"
+        const val EXTRA_FAMILY_NAME = "family_name"
+    }
+
+    private lateinit var repository: FirestoreExpenseRepository
+    private var groupId: String = ""
+    private var groupName: String = ""
+    private var familyKey: String = ""
+    private var familyName: String = ""
+    private var currentGroup: ExpenseGroup? = null
+    private var allMembers: List<GroupMember> = emptyList()
+    private var allFamilies: List<GroupFamily> = emptyList()
+    private var allExpenses: List<Expense> = emptyList()
+    private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
+    private lateinit var filterBar: ExpenseDateFilter.FilterBarController
+
+    private lateinit var titleText: TextView
+    private lateinit var subtitleText: TextView
+    private lateinit var heroPeriodText: TextView
+    private lateinit var heroPaidText: TextView
+    private lateinit var heroShareText: TextView
+    private lateinit var heroNetText: TextView
+    private lateinit var membersCard: LinearLayout
+    private lateinit var membersContainer: LinearLayout
+    private lateinit var balancesCard: LinearLayout
+    private lateinit var balancesContainer: LinearLayout
+    private lateinit var txHeadingText: TextView
+    private lateinit var txContainer: LinearLayout
+    private var screenCreated = false
+
+    private val ink = Color.rgb(32, 47, 43)
+    private val muted = Color.rgb(111, 126, 120)
+    private val green = Color.rgb(40, 92, 73)
+    private val oweRed = Color.rgb(176, 49, 57)
+    private val canvas = Color.rgb(246, 248, 246)
+    private val line = Color.rgb(229, 235, 231)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!requireVerifiedSession()) return
+        repository = FirestoreExpenseRepository(this)
+        groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
+        groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
+        familyKey = intent.getStringExtra(EXTRA_FAMILY_KEY).orEmpty()
+        familyName = intent.getStringExtra(EXTRA_FAMILY_NAME).orEmpty()
+        if (groupId.isBlank() || familyKey.isBlank()) {
+            finish()
+            return
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+        showLoadingScreen()
+        loadDetails()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!requireVerifiedSession()) return
+        if (screenCreated) {
+            loadDetails()
+        }
+    }
+
+    private fun requireVerifiedSession(): Boolean {
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user == null || !user.isEmailVerified) {
+            startActivity(
+                Intent(this, AuthActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            )
+            finish()
+            return false
+        }
+        return true
+    }
+
+    private fun showLoadingScreen() {
+        val loading = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(canvas)
+            addView(label("Loading family details…", 15f, muted, false))
+        }
+        setContentView(loading)
+    }
+
+    private fun createScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvas)
+        }
+        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(36), dp(22), dp(48))
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            content.setPadding(
+                dp(22) + insets.left,
+                dp(18) + insets.top,
+                dp(22) + insets.right,
+                dp(30) + insets.bottom
+            )
+            windowInsets
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(TextView(this).apply {
+            text = "‹"
+            textSize = 26f
+            gravity = Gravity.CENTER
+            setTextColor(green)
+            background = rounded(Color.rgb(231, 240, 234), 22)
+            contentDescription = "Back"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { finish() }
+        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, dp(8), 0)
+        }
+        titleText = label(familyName.ifBlank { "Family" }, 22f, ink, true)
+        subtitleText = label(groupName, 12f, muted, false)
+        titleCol.addView(titleText)
+        titleCol.addView(subtitleText)
+        topRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        content.addView(topRow, margins(bottom = 18))
+
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(18), dp(22), dp(18))
+            background = rounded(green, 24)
+        }
+        val heroTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        heroTop.addView(
+            label("TOTAL PAID BY FAMILY", 11.5f, Color.rgb(200, 220, 207), true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        heroPeriodText = label("All time", 12.5f, Color.rgb(223, 236, 226), false)
+        heroTop.addView(heroPeriodText)
+        hero.addView(heroTop)
+        heroPaidText = label("₹0.00", 32f, Color.WHITE, true).apply {
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        hero.addView(heroPaidText)
+        val heroMetaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        heroShareText = label("Family share: ₹0.00", 13f, Color.rgb(210, 228, 215), false)
+        heroMetaRow.addView(heroShareText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        heroNetText = label("Settled", 13f, Color.WHITE, true)
+        heroMetaRow.addView(heroNetText)
+        hero.addView(heroMetaRow)
+        content.addView(hero, margins(bottom = 12))
+
+        val filterContainer = FrameLayout(this)
+        filterBar = ExpenseDateFilter.FilterBarController(filterContainer, this) { picked ->
+            activeFilter = picked
+            renderDetails()
+        }
+        filterBar.render(activeFilter)
+        content.addView(filterContainer, margins(bottom = 14))
+
+        membersCard = card()
+        membersCard.addView(label("Members (1:1 equal inside family)", 16.5f, ink, true), margins(bottom = 4))
+        membersCard.addView(
+            label("Paid out of pocket vs equal share of what the family owes.", 12f, muted, false),
+            margins(bottom = 12)
+        )
+        membersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        membersCard.addView(membersContainer)
+        content.addView(membersCard, margins(bottom = 14))
+
+        balancesCard = card()
+        balancesCard.addView(label("Within-family equalization", 16.5f, ink, true), margins(bottom = 4))
+        balancesCard.addView(
+            label("How members inside this family can settle up equally (1:1:1…).", 12f, muted, false),
+            margins(bottom = 10)
+        )
+        balancesContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        balancesCard.addView(balancesContainer)
+        content.addView(balancesCard, margins(bottom = 22))
+
+        txHeadingText = label("Family transactions", 18f, ink, true)
+        content.addView(txHeadingText, margins(bottom = 12))
+        txContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(txContainer)
+
+        scroll.addView(content)
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
+    }
+
+    private fun loadDetails() {
+        repository.getGroupDetails(groupId) { result ->
+            if (isFinishing || isDestroyed) return@getGroupDetails
+            result.onSuccess { details ->
+                if (details == null) {
+                    Toast.makeText(this, "This group no longer exists.", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return@onSuccess
+                }
+                currentGroup = details.group
+                groupName = details.group.name
+                allMembers = details.members
+                allFamilies = details.families
+                allExpenses = details.expenses
+                if (!screenCreated) {
+                    createScreen()
+                    screenCreated = true
+                }
+                renderDetails()
+            }.onFailure { error ->
+                Log.w("FamilyDetails", "Could not load family details", error)
+                Toast.makeText(this, "Couldn't load family details.", Toast.LENGTH_LONG).show()
+                if (!screenCreated) finish()
+            }
+        }
+    }
+
+    private fun renderDetails() {
+        val buckets = MultiFamilyHelper.buildFamilyBuckets(allFamilies, allMembers, includeEmptyFamilies = true)
+        val bucket = buckets.firstOrNull { it.key == familyKey }
+            ?: buckets.firstOrNull { it.name.equals(familyName, ignoreCase = true) }
+        if (bucket == null) {
+            Toast.makeText(this, "This family no longer exists.", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        familyKey = bucket.key
+        familyName = bucket.name
+
+        val ratioText = if (bucket.isCustomRatio) {
+            "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (custom)"
+        } else {
+            "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (auto)"
+        }
+        val countText = "${bucket.members.size} ${if (bucket.members.size == 1) "member" else "members"}"
+        titleText.text = bucket.name
+        subtitleText.text = listOfNotNull(groupName.ifBlank { null }, countText, ratioText).joinToString(" · ")
+
+        if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
+            activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&
+            ExpenseDateFilter.filterExpenses(allExpenses, activeFilter).isEmpty()
+        ) {
+            activeFilter = ExpenseDateFilter.Filter()
+        }
+        filterBar.render(activeFilter, allExpenses)
+        val filteredExpenses = ExpenseDateFilter.filterExpenses(allExpenses, activeFilter)
+        heroPeriodText.text = activeFilter.displayLabel()
+
+        val famTargetId = bucket.family?.let { MultiFamilyHelper.familyTargetId(it.id) }
+        val famMemberIds = bucket.members.map { it.id }.toSet()
+        val famTargetIds = if (famTargetId != null) famMemberIds + famTargetId else famMemberIds
+
+        val directPaidByMember = mutableMapOf<String, Double>()
+        val directShareByMember = mutableMapOf<String, Double>()
+        var famLevelPaid = 0.0
+        var famLevelShare = 0.0
+
+        filteredExpenses.forEach { exp ->
+            if (exp.resolvedType != EXPENSE_TYPE_SPLIT || exp.splitShares.isEmpty()) return@forEach
+            exp.resolvedPayers.forEach { payer ->
+                when {
+                    payer.memberId in famMemberIds ->
+                        directPaidByMember[payer.memberId] = (directPaidByMember[payer.memberId] ?: 0.0) + payer.amount
+                    famTargetId != null && payer.memberId == famTargetId ->
+                        famLevelPaid += payer.amount
+                }
+            }
+            exp.splitShares.forEach { share ->
+                when {
+                    share.memberId in famMemberIds ->
+                        directShareByMember[share.memberId] = (directShareByMember[share.memberId] ?: 0.0) + share.amount
+                    famTargetId != null && share.memberId == famTargetId ->
+                        famLevelShare += share.amount
+                }
+            }
+        }
+
+        val totalFamilyPaid = directPaidByMember.values.sum() + famLevelPaid
+        val totalFamilyShare = directShareByMember.values.sum() + famLevelShare
+        val familyNet = totalFamilyPaid - totalFamilyShare
+
+        heroPaidText.text = "₹${formatAmount(totalFamilyPaid)}"
+        heroShareText.text = "Family share: ₹${formatAmount(totalFamilyShare)}"
+        heroNetText.text = when {
+            familyNet > 0.009 -> "Gets back ₹${formatAmount(familyNet)}"
+            familyNet < -0.009 -> "Owes ₹${formatAmount(-familyNet)}"
+            else -> "Settled"
+        }
+
+        val memberNamesMap = buildMap {
+            allMembers.forEach { m -> put(m.id, ExpenseRowUi.displayMemberName(currentGroup, m)) }
+            allFamilies.forEach { f -> put(MultiFamilyHelper.familyTargetId(f.id), f.name) }
+        }
+
+        // Render member breakdown
+        membersContainer.removeAllViews()
+        balancesContainer.removeAllViews()
+
+        if (bucket.members.isEmpty()) {
+            membersContainer.addView(
+                label("No individual members added to ${bucket.name} yet.", 13f, muted, false)
+            )
+            balancesCard.visibility = View.GONE
+        } else {
+            val memberCount = bucket.members.size
+            val equalFamLevelPaid = famLevelPaid / memberCount
+            val equalOfFamilyPaid = totalFamilyPaid / memberCount
+            val equalOfFamilyShare = totalFamilyShare / memberCount
+
+            val outOfPocketNet = linkedMapOf<String, Double>()
+            val afterSettlementNet = linkedMapOf<String, Double>()
+
+            bucket.members.forEachIndexed { idx, member ->
+                val shownName = ExpenseRowUi.displayMemberName(currentGroup, member)
+                val paidTotal = (directPaidByMember[member.id] ?: 0.0) + equalFamLevelPaid
+                val paidDelta = paidTotal - equalOfFamilyPaid
+                val shareDelta = paidTotal - equalOfFamilyShare
+                outOfPocketNet[member.id] = paidDelta
+                afterSettlementNet[member.id] = shareDelta
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = rounded(Color.rgb(245, 248, 246), 13, line)
+                }
+                val badge = TextView(this).apply {
+                    text = shownName.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(green)
+                    background = rounded(Color.rgb(231, 240, 234), 12)
+                }
+                row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
+
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), 0, dp(8), 0)
+                }
+                col.addView(label(shownName, 14f, ink, true))
+                col.addView(
+                    label(
+                        "Equal share of family spend: ₹${formatAmount(equalOfFamilyPaid)} · Fair cost: ₹${formatAmount(equalOfFamilyShare)}",
+                        11f,
+                        muted,
+                        false
+                    )
+                )
+                val statusLine = when {
+                    paidDelta > 0.009 -> "Overpaid by ₹${formatAmount(paidDelta)}" to green
+                    paidDelta < -0.009 -> "Short by ₹${formatAmount(-paidDelta)}" to oweRed
+                    else -> "Even within family" to muted
+                }
+                col.addView(label(statusLine.first, 11.5f, statusLine.second, true))
+                row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(label("₹${formatAmount(paidTotal)}", 14f, ink, true))
+
+                row.isClickable = true
+                row.isFocusable = true
+                row.setOnClickListener {
+                    startActivity(
+                        Intent(this, MemberDetailsActivity::class.java)
+                            .putExtra(MemberDetailsActivity.EXTRA_GROUP_ID, groupId)
+                            .putExtra(MemberDetailsActivity.EXTRA_GROUP_NAME, groupName)
+                            .putExtra(MemberDetailsActivity.EXTRA_MEMBER_ID, member.id)
+                    )
+                }
+                membersContainer.addView(row, margins(bottom = if (idx == bucket.members.lastIndex) 0 else 7))
+            }
+
+            if (memberCount <= 1) {
+                balancesCard.visibility = View.GONE
+            } else {
+                balancesCard.visibility = View.VISIBLE
+                val paidSettlements = computeTransfers(outOfPocketNet)
+                val sectionBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(Color.rgb(235, 243, 238), 12, Color.rgb(203, 224, 211))
+                }
+                sectionBox.addView(
+                    label("EQUALIZE WHAT THE FAMILY PAID (₹${formatAmount(equalOfFamilyPaid)} EACH)", 10.5f, green, true),
+                    margins(bottom = 6)
+                )
+                if (paidSettlements.isEmpty()) {
+                    sectionBox.addView(label("All members paid equally.", 12.5f, muted, false))
+                } else {
+                    paidSettlements.forEachIndexed { idx, (fromId, toId, amt) ->
+                        val fromName = memberNamesMap[fromId] ?: "Unknown"
+                        val toName = memberNamesMap[toId] ?: "Unknown"
+                        val verb = if (fromName == "You") "owe" else "owes"
+                        val lineRow = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                        }
+                        lineRow.addView(
+                            label("$fromName $verb $toName", 13f, ink, false),
+                            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        )
+                        lineRow.addView(label("₹${formatAmount(amt)}", 13f, oweRed, true))
+                        sectionBox.addView(lineRow, margins(bottom = if (idx == paidSettlements.lastIndex) 0 else 4))
+                    }
+                }
+                balancesContainer.addView(sectionBox, margins(bottom = if (abs(familyNet) > 0.009) 10 else 0))
+
+                if (abs(familyNet) > 0.009) {
+                    val afterNote = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        background = rounded(Color.rgb(244, 247, 244), 12, line)
+                    }
+                    afterNote.addView(
+                        label("AFTER OTHER FAMILIES SETTLE (₹${formatAmount(equalOfFamilyShare)} EACH)", 10.5f, muted, true),
+                        margins(bottom = 5)
+                    )
+                    val directionText = if (familyNet > 0.009) {
+                        "Other families owe ${bucket.name} ₹${formatAmount(familyNet)}. " +
+                            "Once collected, each member's true cost is ₹${formatAmount(equalOfFamilyShare)}."
+                    } else {
+                        "${bucket.name} owes other families ₹${formatAmount(-familyNet)}. " +
+                            "Splitting that equally (1:1) adds ₹${formatAmount((-familyNet) / memberCount)} per member."
+                    }
+                    afterNote.addView(label(directionText, 12f, ink, false))
+                    balancesContainer.addView(afterNote)
+                }
+            }
+        }
+
+        // Render transactions involving this family
+        val famTransactions = ExpenseRowUi.groupExpensesForDisplay(filteredExpenses)
+            .filter { items ->
+                items.any { exp ->
+                    exp.paidByMemberId in famTargetIds ||
+                        exp.resolvedPayers.any { it.memberId in famTargetIds } ||
+                        exp.splitShares.any { it.memberId in famTargetIds }
+                }
+            }
+        txHeadingText.text = if (famTransactions.size == 1) "Family transactions (1)" else "Family transactions (${famTransactions.size})"
+        txContainer.removeAllViews()
+        if (famTransactions.isEmpty()) {
+            val empty = card().apply {
+                addView(label("No transactions yet", 15f, ink, true))
+                addView(
+                    label("Expenses involving ${bucket.name} will appear here.", 13f, muted, false).apply {
+                        setPadding(0, dp(4), 0, 0)
+                    }
+                )
+            }
+            txContainer.addView(empty)
+        } else {
+            val showTags = currentGroup?.isPersonal != true &&
+                (allMembers.size > 1 || allFamilies.size > 1)
+            famTransactions.forEach { items ->
+                val row = ExpenseRowUi.buildTransactionRow(
+                    activity = this,
+                    items = items,
+                    memberNames = memberNamesMap,
+                    showMemberTags = showTags
+                ) {
+                    ExpenseRowUi.showItemOptions(
+                        activity = this,
+                        repository = repository,
+                        group = currentGroup,
+                        groupId = groupId,
+                        items = items,
+                        memberNames = memberNamesMap,
+                        onChanged = { loadDetails() }
+                    )
+                }
+                txContainer.addView(row, margins(bottom = 9))
+            }
+        }
+    }
+
+    private fun computeTransfers(netById: Map<String, Double>): List<Triple<String, String, Double>> {
+        val debtors = netById.filter { it.value < -0.009 }
+            .map { it.key to -it.value }
+            .sortedByDescending { it.second }
+            .toMutableList()
+        val creditors = netById.filter { it.value > 0.009 }
+            .map { it.key to it.value }
+            .sortedByDescending { it.second }
+            .toMutableList()
+        val transfers = mutableListOf<Triple<String, String, Double>>()
+        var di = 0
+        var ci = 0
+        while (di < debtors.size && ci < creditors.size) {
+            val (dId, debt) = debtors[di]
+            val (cId, credit) = creditors[ci]
+            val amt = minOf(debt, credit)
+            if (amt > 0.009) transfers += Triple(dId, cId, amt)
+            val newD = debt - amt
+            val newC = credit - amt
+            if (newD <= 0.009) di++ else debtors[di] = dId to newD
+            if (newC <= 0.009) ci++ else creditors[ci] = cId to newC
+        }
+        return transfers
+    }
+
+    private fun formatAmount(amount: Double): String = String.format(Locale.getDefault(), "%,.2f", amount)
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        background = rounded(Color.WHITE, 20, line)
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun rounded(color: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+        stroke?.let { setStroke(dp(1), it) }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun margins(left: Int = 0, top: Int = 0, right: Int = 0, bottom: Int = 0) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(left), dp(top), dp(right), dp(bottom))
+        }
+}

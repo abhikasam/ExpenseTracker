@@ -67,6 +67,7 @@ class FirestoreExpenseRepository(context: Context) {
         ownerUid: String,
         ownerName: String? = null,
         ownerEmail: String? = null,
+        isMultiFamily: Boolean = false,
         onComplete: (Result<String>) -> Unit
     ) {
         val trimmedName = name.trim()
@@ -86,21 +87,41 @@ class FirestoreExpenseRepository(context: Context) {
                 FIELD_GROUP_NAME to trimmedName,
                 FIELD_GROUP_OWNER_UID to ownerUid,
                 FIELD_GROUP_IS_PERSONAL to false,
+                FIELD_GROUP_IS_MULTI_FAMILY to isMultiFamily,
                 FIELD_GROUP_CREATED_AT to FieldValue.serverTimestamp(),
                 FIELD_GROUP_MEMBER_EMAILS to initialEmails
             )
         )
-        batch.set(
-            safeGroupRef.collection(COLLECTION_MEMBERS).document(ownerUid),
-            mapOf(
-                FIELD_MEMBER_NAME to creatorName,
-                FIELD_MEMBER_NAME_LOWER to creatorName.lowercase(Locale.ROOT),
-                FIELD_MEMBER_EMAIL to normalizedOwnerEmail,
-                FIELD_MEMBER_USER_UID to ownerUid,
-                FIELD_MEMBER_ACTIVE to true,
-                FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
-            )
+        val memberData = mutableMapOf<String, Any?>(
+            FIELD_MEMBER_NAME to creatorName,
+            FIELD_MEMBER_NAME_LOWER to creatorName.lowercase(Locale.ROOT),
+            FIELD_MEMBER_EMAIL to normalizedOwnerEmail,
+            FIELD_MEMBER_USER_UID to ownerUid,
+            FIELD_MEMBER_ACTIVE to true,
+            FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
         )
+        if (isMultiFamily) {
+            val firstName = creatorName.substringBefore(' ').trim().ifBlank { "My" }
+            val defaultFamilyName = if (firstName.equals("You", ignoreCase = true) || firstName.equals("My", ignoreCase = true)) {
+                "My Family"
+            } else {
+                "$firstName's Family"
+            }
+            val familyRef = safeGroupRef.collection(COLLECTION_FAMILIES).document()
+            batch.set(
+                familyRef,
+                mapOf(
+                    FIELD_FAMILY_NAME to defaultFamilyName,
+                    FIELD_FAMILY_NAME_LOWER to defaultFamilyName.lowercase(Locale.ROOT),
+                    FIELD_FAMILY_CUSTOM_RATIO to null,
+                    FIELD_FAMILY_CREATED_AT to FieldValue.serverTimestamp()
+                )
+            )
+            memberData[FIELD_MEMBER_FAMILY_ID] = familyRef.id
+            memberData[FIELD_MEMBER_FAMILY] = defaultFamilyName
+            memberData[FIELD_MEMBER_SPLIT_RATIO] = 1.0
+        }
+        batch.set(safeGroupRef.collection(COLLECTION_MEMBERS).document(ownerUid), memberData)
         batch.commit()
             .addOnSuccessListener { onComplete(Result.success(safeGroupRef.id)) }
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
@@ -167,8 +188,9 @@ class FirestoreExpenseRepository(context: Context) {
         val groupTask = groupRef.get()
         val membersTask = groupRef.collection(COLLECTION_MEMBERS).get()
         val expensesTask = groupRef.collection(COLLECTION_EXPENSES).get()
+        val familiesTask = groupRef.collection(COLLECTION_FAMILIES).get()
 
-        Tasks.whenAllComplete(groupTask, membersTask, expensesTask)
+        Tasks.whenAllComplete(groupTask, membersTask, expensesTask, familiesTask)
             .addOnSuccessListener {
                 if (!groupTask.isSuccessful) {
                     onComplete(Result.failure(groupTask.exception ?: IllegalStateException("Couldn't load group.")))
@@ -187,6 +209,20 @@ class FirestoreExpenseRepository(context: Context) {
                     onComplete(Result.failure(expensesTask.exception ?: IllegalStateException("Couldn't load expenses.")))
                     return@addOnSuccessListener
                 }
+
+                val families = familiesTask.takeIf { it.isSuccessful }?.result?.documents.orEmpty().map { doc ->
+                    GroupFamily(
+                        id = doc.id,
+                        groupId = groupId,
+                        name = doc.getString(FIELD_FAMILY_NAME).orEmpty(),
+                        customRatio = doc.getDouble(FIELD_FAMILY_CUSTOM_RATIO)?.takeIf { it > 0.0 },
+                        createdAtMillis = doc.getTimestamp(FIELD_FAMILY_CREATED_AT)?.toDate()?.time ?: 0L
+                    )
+                }.sortedWith(
+                    compareBy<GroupFamily> { it.createdAtMillis }
+                        .thenBy { it.name.lowercase(Locale.ROOT) }
+                        .thenBy { it.id }
+                )
 
                 val expenses = expensesTask.result.documents.map { doc ->
                     val parsedShares = parseShareList(doc.get(FIELD_EXPENSE_SPLIT_SHARES))
@@ -228,6 +264,9 @@ class FirestoreExpenseRepository(context: Context) {
                         name = doc.getString(FIELD_MEMBER_NAME).orEmpty(),
                         email = doc.getString(FIELD_MEMBER_EMAIL)?.takeIf { it.isNotBlank() },
                         phone = doc.getString(FIELD_MEMBER_PHONE)?.takeIf { it.isNotBlank() },
+                        familyId = doc.getString(FIELD_MEMBER_FAMILY_ID)?.takeIf { it.isNotBlank() },
+                        family = doc.getString(FIELD_MEMBER_FAMILY)?.takeIf { it.isNotBlank() },
+                        splitRatio = (doc.getDouble(FIELD_MEMBER_SPLIT_RATIO) ?: 1.0).takeIf { it > 0.0 } ?: 1.0,
                         contribution = contributionsByMember[doc.id] ?: 0.0,
                         userUid = doc.getString(FIELD_MEMBER_USER_UID),
                         createdAtMillis = doc.getTimestamp(FIELD_MEMBER_CREATED_AT)?.toDate()?.time ?: 0L
@@ -243,7 +282,8 @@ class FirestoreExpenseRepository(context: Context) {
                         GroupDetails(
                             group = groupDoc.toExpenseGroup(expenses.size, 0.0),
                             members = members,
-                            expenses = expenses
+                            expenses = expenses,
+                            families = families
                         )
                     )
                 )
@@ -256,8 +296,9 @@ class FirestoreExpenseRepository(context: Context) {
         val groupTask = groupRef.get()
         val expensesTask = groupRef.collection(COLLECTION_EXPENSES).get()
         val membersTask = groupRef.collection(COLLECTION_MEMBERS).get()
+        val familiesTask = groupRef.collection(COLLECTION_FAMILIES).get()
 
-        Tasks.whenAllComplete(groupTask, expensesTask, membersTask)
+        Tasks.whenAllComplete(groupTask, expensesTask, membersTask, familiesTask)
             .addOnSuccessListener {
                 if (!groupTask.isSuccessful) {
                     onComplete(Result.failure(groupTask.exception ?: IllegalStateException("Couldn't load group.")))
@@ -265,12 +306,13 @@ class FirestoreExpenseRepository(context: Context) {
                 }
                 val ownerUid = groupTask.result?.getString(FIELD_GROUP_OWNER_UID).orEmpty()
                 val expenseRefs = expensesTask.takeIf { it.isSuccessful }?.result?.documents?.map { it.reference }.orEmpty()
+                val familyRefs = familiesTask.takeIf { it.isSuccessful }?.result?.documents?.map { it.reference }.orEmpty()
                 val memberDocs = membersTask.takeIf { it.isSuccessful }?.result?.documents.orEmpty()
                 val protectedIds = setOf(ownerUid, LEGACY_OWNER_MEMBER_ID)
                 val finalMemberRefs = memberDocs.filter { it.id in protectedIds }.map { it.reference }
                 val otherMemberRefs = memberDocs.filter { it.id !in protectedIds }.map { it.reference }
 
-                val preRefs = expenseRefs + otherMemberRefs
+                val preRefs = expenseRefs + familyRefs + otherMemberRefs
                 deleteRefsInChunks(preRefs) { preResult ->
                     if (preResult.isFailure) {
                         onComplete(preResult)
@@ -300,16 +342,130 @@ class FirestoreExpenseRepository(context: Context) {
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
 
+    fun addFamily(
+        groupId: String,
+        name: String,
+        customRatio: Double? = null,
+        onComplete: (Result<String>) -> Unit
+    ) {
+        val trimmed = name.trim()
+        val familyRef = db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_FAMILIES)
+            .document()
+        val cleanRatio = customRatio?.takeIf { it > 0.0 }
+        familyRef.set(
+            mapOf(
+                FIELD_FAMILY_NAME to trimmed,
+                FIELD_FAMILY_NAME_LOWER to trimmed.lowercase(Locale.ROOT),
+                FIELD_FAMILY_CUSTOM_RATIO to cleanRatio,
+                FIELD_FAMILY_CREATED_AT to FieldValue.serverTimestamp()
+            )
+        )
+            .addOnSuccessListener { onComplete(Result.success(familyRef.id)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun updateFamily(
+        groupId: String,
+        family: GroupFamily,
+        newName: String,
+        newCustomRatio: Double?,
+        affectedMembers: List<GroupMember> = emptyList(),
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val trimmed = newName.trim()
+        val cleanRatio = newCustomRatio?.takeIf { it > 0.0 }
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val batch = db.batch()
+        batch.update(
+            groupRef.collection(COLLECTION_FAMILIES).document(family.id),
+            mapOf(
+                FIELD_FAMILY_NAME to trimmed,
+                FIELD_FAMILY_NAME_LOWER to trimmed.lowercase(Locale.ROOT),
+                FIELD_FAMILY_CUSTOM_RATIO to cleanRatio
+            )
+        )
+        if (!trimmed.equals(family.name, ignoreCase = false)) {
+            affectedMembers.forEach { member ->
+                batch.update(
+                    groupRef.collection(COLLECTION_MEMBERS).document(member.id),
+                    FIELD_MEMBER_FAMILY,
+                    trimmed
+                )
+            }
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun createFamilyAndAssignMembers(
+        groupId: String,
+        name: String,
+        customRatio: Double?,
+        affectedMembers: List<GroupMember>,
+        onComplete: (Result<String>) -> Unit
+    ) {
+        val trimmed = name.trim()
+        val cleanRatio = customRatio?.takeIf { it > 0.0 }
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val familyRef = groupRef.collection(COLLECTION_FAMILIES).document()
+        val batch = db.batch()
+        batch.set(
+            familyRef,
+            mapOf(
+                FIELD_FAMILY_NAME to trimmed,
+                FIELD_FAMILY_NAME_LOWER to trimmed.lowercase(Locale.ROOT),
+                FIELD_FAMILY_CUSTOM_RATIO to cleanRatio,
+                FIELD_FAMILY_CREATED_AT to FieldValue.serverTimestamp()
+            )
+        )
+        affectedMembers.forEach { member ->
+            batch.update(
+                groupRef.collection(COLLECTION_MEMBERS).document(member.id),
+                mapOf(
+                    FIELD_MEMBER_FAMILY_ID to familyRef.id,
+                    FIELD_MEMBER_FAMILY to trimmed,
+                    FIELD_MEMBER_SPLIT_RATIO to 1.0
+                )
+            )
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(familyRef.id)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun deleteFamily(
+        groupId: String,
+        familyId: String,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_FAMILIES)
+            .document(familyId)
+            .delete()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
     fun addMember(
         groupId: String,
         fullName: String,
         email: String? = null,
         phone: String? = null,
         invitedUid: String? = null,
+        familyId: String? = null,
+        family: String? = null,
+        splitRatio: Double = 1.0,
         onComplete: (Result<Unit>) -> Unit
     ) {
         val normalizedEmail = email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
         val trimmedPhone = phone?.trim()?.takeIf { it.isNotBlank() }
+        val trimmedFamilyId = familyId?.trim()?.takeIf { it.isNotBlank() }
+        val trimmedFamily = family?.trim()?.takeIf { it.isNotBlank() }
+        val safeRatio = if (splitRatio > 0.0) splitRatio else 1.0
         val trimmedName = fullName.trim()
         val nameLower = trimmedName.lowercase(Locale.ROOT)
         val resolvedUid = invitedUid?.trim()?.takeIf { it.isNotBlank() }
@@ -379,6 +535,9 @@ class FirestoreExpenseRepository(context: Context) {
                         FIELD_MEMBER_NAME_LOWER to nameLower,
                         FIELD_MEMBER_EMAIL to normalizedEmail,
                         FIELD_MEMBER_PHONE to trimmedPhone,
+                        FIELD_MEMBER_FAMILY_ID to trimmedFamilyId,
+                        FIELD_MEMBER_FAMILY to trimmedFamily,
+                        FIELD_MEMBER_SPLIT_RATIO to safeRatio,
                         FIELD_MEMBER_USER_UID to resolvedUid,
                         FIELD_MEMBER_ACTIVE to true,
                         FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
@@ -402,12 +561,18 @@ class FirestoreExpenseRepository(context: Context) {
         newName: String,
         newEmail: String?,
         newPhone: String?,
+        newFamilyId: String? = member.familyId,
+        newFamily: String? = member.family,
+        newSplitRatio: Double = member.splitRatio,
         onComplete: (Result<Unit>) -> Unit
     ) {
         val trimmedName = newName.trim()
         val oldNormalizedEmail = member.email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
         val normalizedEmail = newEmail?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
         val trimmedPhone = newPhone?.trim()?.takeIf { it.isNotBlank() }
+        val trimmedFamilyId = newFamilyId?.trim()?.takeIf { it.isNotBlank() }
+        val trimmedFamily = newFamily?.trim()?.takeIf { it.isNotBlank() }
+        val safeRatio = if (newSplitRatio > 0.0) newSplitRatio else 1.0
         val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
         val memberRef = groupRef.collection(COLLECTION_MEMBERS).document(member.id)
         val batch = db.batch()
@@ -418,6 +583,9 @@ class FirestoreExpenseRepository(context: Context) {
                 FIELD_MEMBER_NAME_LOWER to trimmedName.lowercase(Locale.ROOT),
                 FIELD_MEMBER_EMAIL to normalizedEmail,
                 FIELD_MEMBER_PHONE to trimmedPhone,
+                FIELD_MEMBER_FAMILY_ID to trimmedFamilyId,
+                FIELD_MEMBER_FAMILY to trimmedFamily,
+                FIELD_MEMBER_SPLIT_RATIO to safeRatio,
                 FIELD_MEMBER_ACTIVE to true
             )
         )
@@ -931,6 +1099,7 @@ class FirestoreExpenseRepository(context: Context) {
             expenseCount = expenseCount,
             monthlyTotal = monthlyTotal,
             isPersonal = getBoolean(FIELD_GROUP_IS_PERSONAL) ?: false,
+            isMultiFamily = getBoolean(FIELD_GROUP_IS_MULTI_FAMILY) ?: false,
             ownerUid = getString(FIELD_GROUP_OWNER_UID).orEmpty(),
             memberEmails = rawEmails?.filterIsInstance<String>().orEmpty(),
             createdAtMillis = getTimestamp(FIELD_GROUP_CREATED_AT)?.toDate()?.time ?: 0L
@@ -961,6 +1130,7 @@ class FirestoreExpenseRepository(context: Context) {
 
     private companion object {
         const val COLLECTION_GROUPS = "groups"
+        const val COLLECTION_FAMILIES = "families"
         const val COLLECTION_MEMBERS = "members"
         const val COLLECTION_EXPENSES = "expenses"
         const val PERSONAL_GROUP_PREFIX = "personal_"
@@ -970,13 +1140,22 @@ class FirestoreExpenseRepository(context: Context) {
         const val FIELD_GROUP_NAME = "name"
         const val FIELD_GROUP_OWNER_UID = "ownerUid"
         const val FIELD_GROUP_IS_PERSONAL = "isPersonal"
+        const val FIELD_GROUP_IS_MULTI_FAMILY = "isMultiFamily"
         const val FIELD_GROUP_CREATED_AT = "createdAt"
         const val FIELD_GROUP_MEMBER_EMAILS = "memberEmails"
+
+        const val FIELD_FAMILY_NAME = "name"
+        const val FIELD_FAMILY_NAME_LOWER = "nameLower"
+        const val FIELD_FAMILY_CUSTOM_RATIO = "customRatio"
+        const val FIELD_FAMILY_CREATED_AT = "createdAt"
 
         const val FIELD_MEMBER_NAME = "name"
         const val FIELD_MEMBER_NAME_LOWER = "nameLower"
         const val FIELD_MEMBER_EMAIL = "email"
         const val FIELD_MEMBER_PHONE = "phone"
+        const val FIELD_MEMBER_FAMILY_ID = "familyId"
+        const val FIELD_MEMBER_FAMILY = "family"
+        const val FIELD_MEMBER_SPLIT_RATIO = "splitRatio"
         const val FIELD_MEMBER_USER_UID = "userUid"
         const val FIELD_MEMBER_ACTIVE = "isActive"
         const val FIELD_MEMBER_CREATED_AT = "createdAt"

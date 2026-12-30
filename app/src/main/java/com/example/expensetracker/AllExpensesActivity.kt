@@ -29,6 +29,7 @@ class AllExpensesActivity : AppCompatActivity() {
     private var groupId: String = ""
     private var groupName: String = ""
     private var currentGroup: ExpenseGroup? = null
+    private var allFamilies: List<GroupFamily> = emptyList()
     private var allMembers: List<GroupMember> = emptyList()
     private var allExpenses: List<Expense> = emptyList()
     private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
@@ -172,7 +173,7 @@ class AllExpensesActivity : AppCompatActivity() {
                     createScreen()
                     screenCreated = true
                 }
-                renderTransactions(details.members, details.expenses)
+                renderTransactions(details.members, details.expenses, details.families)
             }.onFailure { error ->
                 Log.w("AllExpensesActivity", "Could not load transactions", error)
                 Toast.makeText(
@@ -185,8 +186,13 @@ class AllExpensesActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderTransactions(members: List<GroupMember>, expenses: List<Expense>) {
+    private fun renderTransactions(
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        families: List<GroupFamily> = allFamilies
+    ) {
         allMembers = members
+        allFamilies = families
         allExpenses = expenses
         if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
             activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&
@@ -196,8 +202,13 @@ class AllExpensesActivity : AppCompatActivity() {
         }
         filterBar.render(activeFilter, expenses)
         val filtered = ExpenseDateFilter.filterExpenses(expenses, activeFilter)
-        val memberNames = members.associate { member ->
-            member.id to ExpenseRowUi.displayMemberName(currentGroup, member)
+        val memberNames = buildMap {
+            members.forEach { member ->
+                put(member.id, ExpenseRowUi.displayMemberName(currentGroup, member))
+            }
+            families.forEach { fam ->
+                put(MultiFamilyHelper.familyTargetId(fam.id), fam.name)
+            }
         }
         val displayItems = ExpenseRowUi.groupExpensesForDisplay(filtered)
         val countLabel = if (displayItems.size == 1) "1 transaction" else "${displayItems.size} transactions"
@@ -265,7 +276,8 @@ class AllExpensesActivity : AppCompatActivity() {
                         activity = this,
                         items = item,
                         memberNames = memberNames,
-                        showMemberTags = currentGroup?.isPersonal != true && members.size > 1
+                        showMemberTags = currentGroup?.isPersonal != true &&
+                            (members.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1))
                     ) {
                         ExpenseRowUi.showItemOptions(
                             activity = this,

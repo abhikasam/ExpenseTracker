@@ -37,6 +37,9 @@
             android:name=".MemberDetailsActivity"
             android:exported="false" />
         <activity
+            android:name=".FamilyDetailsActivity"
+            android:exported="false" />
+        <activity
             android:name=".CategoryBreakdownActivity"
             android:exported="false" />
     </application>

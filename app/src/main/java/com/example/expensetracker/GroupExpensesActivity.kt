@@ -44,6 +44,8 @@ class GroupExpensesActivity : AppCompatActivity() {
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var membersContainer: LinearLayout
     private var members: List<GroupMember> = emptyList()
+    private var families: List<GroupFamily> = emptyList()
+    private val collapsedFamilyKeys = mutableSetOf<String>()
     private var allExpenses: List<Expense> = emptyList()
     private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
     private lateinit var filterBar: ExpenseDateFilter.FilterBarController
@@ -132,6 +134,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                 groupName = selectedGroup.name
                 isPersonalGroup = selectedGroup.isPersonal
                 canDeleteGroup = !selectedGroup.isPersonal && selectedGroup.ownerUid == currentUser.uid
+                families = details.families
                 if (!screenCreated) {
                     createScreen()
                     screenCreated = true
@@ -421,26 +424,34 @@ class GroupExpensesActivity : AppCompatActivity() {
         filterBar.render(activeFilter)
         content.addView(filterContainer, margins(bottom = 14))
 
+        val isMultiFamilyGroup = currentGroup?.isMultiFamily == true
         val peopleCard = card()
         val peopleHeading = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        peopleHeading.addView(label("People", 17f, ink, true),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        peopleHeading.addView(
+            label(if (isMultiFamilyGroup) "Families" else "People", 17f, ink, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
         peopleHeading.addView(TextView(this).apply {
-            text = "+ Add person"
+            text = if (isMultiFamilyGroup) "+ Add family" else "+ Add person"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(green)
             setPadding(dp(8), dp(5), dp(4), dp(5))
             visibility = if (canDeleteGroup) View.VISIBLE else View.GONE
-            setOnClickListener { showAddMemberDialog() }
+            setOnClickListener {
+                if (isMultiFamilyGroup) showAddFamilyDialog() else showAddMemberDialog()
+            }
         })
         peopleCard.addView(peopleHeading)
         peopleCard.addView(label(
-            if (isPersonalGroup) "Only you can add expenses to this personal group."
-            else "Edit icon marks a person without an email.",
+            when {
+                isPersonalGroup -> "Only you can add expenses to this personal group."
+                isMultiFamilyGroup -> "Within a family, members split 1:1. Family ratio defaults to strength (editable)."
+                else -> "Edit icon marks a person without an email."
+            },
             12f,
             muted,
             false
@@ -509,8 +520,13 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     private fun renderMembers(loadedMembers: List<GroupMember>, expenses: List<Expense>) {
         members = loadedMembers
-        val memberNamesMap = loadedMembers.associate { member ->
-            member.id to displayMemberName(member)
+        val memberNamesMap = buildMap {
+            loadedMembers.forEach { member ->
+                put(member.id, displayMemberName(member))
+            }
+            families.forEach { fam ->
+                put(MultiFamilyHelper.familyTargetId(fam.id), fam.name)
+            }
         }
         memberNames = memberNamesMap
         val (splitNetByMember, settlements) = if (isPersonalGroup) {
@@ -521,71 +537,283 @@ class GroupExpensesActivity : AppCompatActivity() {
         val oweRed = Color.rgb(176, 49, 57)
 
         membersContainer.removeAllViews()
-        if (members.isEmpty()) {
-            membersContainer.addView(label("Add people to track who paid.", 13f, muted, false))
-        } else {
-            val pencilPath = "M16.5,3.5A2.12,2.12 0 0,1 19.5,6.5L7,19L3,20L4,16ZM15,5L19,9"
-            members.forEach { member ->
-                val missingEmail = !isPersonalGroup && member.email.isNullOrBlank()
-                val shownName = displayMemberName(member)
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    background = rounded(Color.WHITE, 13, line)
-                }
-                val badge = TextView(this).apply {
-                    text = shownName.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
-                    textSize = 13f
-                    typeface = Typeface.DEFAULT_BOLD
-                    gravity = Gravity.CENTER
-                    setTextColor(green)
-                    background = rounded(Color.rgb(231, 240, 234), 12)
-                }
-                row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
-                val nameColumn = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(10), 0, dp(8), 0)
-                }
-                nameColumn.addView(label(shownName, 14f, ink, true))
-                if (missingEmail && !member.phone.isNullOrBlank()) {
-                    nameColumn.addView(label(member.phone, 11f, muted, false))
-                }
-                val net = splitNetByMember[member.id] ?: 0.0
-                if (net < -0.009) {
-                    nameColumn.addView(label("Owes ₹${formatAmount(-net)}", 11f, oweRed, true))
-                } else if (net > 0.009) {
-                    nameColumn.addView(label("Gets back ₹${formatAmount(net)}", 11f, green, true))
-                }
-                row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                if (missingEmail && canDeleteGroup) {
-                    row.addView(ImageView(this).apply {
-                        setImageDrawable(ExpenseSubcategories.iconDrawable(pencilPath, green))
+        val isMultiFamilyGroup = currentGroup?.isMultiFamily == true
+        val pencilPath = "M16.5,3.5A2.12,2.12 0 0,1 19.5,6.5L7,19L3,20L4,16ZM15,5L19,9"
+
+        fun buildMemberRow(member: GroupMember): LinearLayout {
+            val missingEmail = !isPersonalGroup && member.email.isNullOrBlank()
+            val shownName = displayMemberName(member)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = rounded(Color.WHITE, 13, line)
+            }
+            val badge = TextView(this).apply {
+                text = shownName.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(green)
+                background = rounded(Color.rgb(231, 240, 234), 12)
+            }
+            row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
+            val nameColumn = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, dp(8), 0)
+            }
+            nameColumn.addView(label(shownName, 14f, ink, true))
+            if (missingEmail && !member.phone.isNullOrBlank()) {
+                nameColumn.addView(label(member.phone, 11f, muted, false))
+            }
+            val net = splitNetByMember[member.id] ?: 0.0
+            if (net < -0.009) {
+                nameColumn.addView(label("Owes ₹${formatAmount(-net)}", 11f, oweRed, true))
+            } else if (net > 0.009) {
+                nameColumn.addView(label("Gets back ₹${formatAmount(net)}", 11f, green, true))
+            }
+            row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (missingEmail && canDeleteGroup) {
+                row.addView(ImageView(this).apply {
+                    setImageDrawable(ExpenseSubcategories.iconDrawable(pencilPath, green))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(7), dp(7), dp(7), dp(7))
+                    contentDescription = "Edit $shownName"
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { showEditMemberDialog(member) }
+                }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(6) })
+            }
+            val paidForPeriod = expenses.sumOf { exp ->
+                exp.resolvedPayers.filter { it.memberId == member.id }.sumOf { it.amount }
+            }
+            row.addView(label("₹${formatAmount(paidForPeriod)}", 14f, ink, true))
+            row.isClickable = true
+            row.isFocusable = true
+            row.setOnClickListener {
+                startActivity(
+                    Intent(this@GroupExpensesActivity, MemberDetailsActivity::class.java)
+                        .putExtra(MemberDetailsActivity.EXTRA_GROUP_ID, groupId)
+                        .putExtra(MemberDetailsActivity.EXTRA_GROUP_NAME, groupName)
+                        .putExtra(MemberDetailsActivity.EXTRA_MEMBER_ID, member.id)
+                )
+            }
+            return row
+        }
+
+        if (isMultiFamilyGroup) {
+            val buckets = MultiFamilyHelper.buildFamilyBuckets(families, members, includeEmptyFamilies = true)
+            val (familySummaries, familySettlements) =
+                ExpenseExcelExporter.computeFamilyBalances(members, expenses, memberNamesMap, families)
+            val summaryByName = familySummaries.associateBy { it.familyName }
+
+            if (buckets.isEmpty()) {
+                membersContainer.addView(label("Tap + Add family to create your first family.", 13f, muted, false))
+            } else {
+                buckets.forEachIndexed { bIdx, bucket ->
+                    val famCard = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(9), dp(9), dp(9), dp(9))
+                        background = rounded(Color.rgb(245, 248, 246), 14, Color.rgb(212, 226, 217))
+                    }
+                    val famHeader = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val isCollapsed = bucket.key in collapsedFamilyKeys
+                    val chevronPath = "M6,9L12,15L18,9"
+                    val toggleBtn = ImageView(this).apply {
+                        setImageDrawable(ExpenseSubcategories.iconDrawable(chevronPath, muted))
                         scaleType = ImageView.ScaleType.FIT_CENTER
-                        setPadding(dp(7), dp(7), dp(7), dp(7))
-                        contentDescription = "Edit $shownName"
+                        setPadding(dp(4), dp(6), dp(4), dp(6))
+                        rotation = if (isCollapsed) -90f else 0f
+                        contentDescription = if (isCollapsed) "Expand ${bucket.name}" else "Collapse ${bucket.name}"
                         isClickable = true
                         isFocusable = true
-                        setOnClickListener { showEditMemberDialog(member) }
-                    }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(6) })
-                }
-                val paidForPeriod = expenses.sumOf { exp ->
-                    exp.resolvedPayers.filter { it.memberId == member.id }.sumOf { it.amount }
-                }
-                row.addView(label("₹${formatAmount(paidForPeriod)}", 14f, ink, true))
-                row.isClickable = true
-                row.isFocusable = true
-                row.setOnClickListener {
-                    startActivity(
-                        Intent(this@GroupExpensesActivity, MemberDetailsActivity::class.java)
-                            .putExtra(MemberDetailsActivity.EXTRA_GROUP_ID, groupId)
-                            .putExtra(MemberDetailsActivity.EXTRA_GROUP_NAME, groupName)
-                            .putExtra(MemberDetailsActivity.EXTRA_MEMBER_ID, member.id)
+                    }
+                    famHeader.addView(toggleBtn, LinearLayout.LayoutParams(dp(22), dp(26)).apply { marginEnd = dp(2) })
+
+                    val famTitleCol = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            startActivity(
+                                Intent(this@GroupExpensesActivity, FamilyDetailsActivity::class.java)
+                                    .putExtra(FamilyDetailsActivity.EXTRA_GROUP_ID, groupId)
+                                    .putExtra(FamilyDetailsActivity.EXTRA_GROUP_NAME, groupName)
+                                    .putExtra(FamilyDetailsActivity.EXTRA_FAMILY_KEY, bucket.key)
+                                    .putExtra(FamilyDetailsActivity.EXTRA_FAMILY_NAME, bucket.name)
+                            )
+                        }
+                    }
+                    famTitleCol.addView(label("${bucket.name} ›", 14.5f, ink, true))
+                    val ratioTag = if (bucket.isCustomRatio) {
+                        "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (custom)"
+                    } else {
+                        "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (auto)"
+                    }
+                    val countTag = "${bucket.members.size} ${if (bucket.members.size == 1) "member" else "members"}"
+                    famTitleCol.addView(label("$countTag · $ratioTag", 11f, muted, false))
+                    val fSum = summaryByName[bucket.name]
+                    if (fSum != null) {
+                        when {
+                            fSum.netBalance < -0.009 -> famTitleCol.addView(
+                                label("Family owes ₹${formatAmount(-fSum.netBalance)}", 11f, oweRed, true)
+                            )
+                            fSum.netBalance > 0.009 -> famTitleCol.addView(
+                                label("Family gets back ₹${formatAmount(fSum.netBalance)}", 11f, green, true)
+                            )
+                        }
+                    }
+                    famHeader.addView(famTitleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    if (canDeleteGroup) {
+                        famHeader.addView(ImageView(this).apply {
+                            setImageDrawable(ExpenseSubcategories.iconDrawable(pencilPath, green))
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            setPadding(dp(6), dp(6), dp(6), dp(6))
+                            contentDescription = "Edit ${bucket.name}"
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                showEditFamilyDialog(bucket.family, bucket.name, bucket.members)
+                            }
+                        }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(2) })
+                    }
+                    if (canDeleteGroup) {
+                        famHeader.addView(TextView(this).apply {
+                            text = "+ Member"
+                            textSize = 11f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(green)
+                            setPadding(dp(6), dp(4), dp(6), dp(4))
+                            background = rounded(Color.rgb(231, 240, 234), 10)
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                val linkedName = if (bucket.family != null || !bucket.key.startsWith("unassigned_")) {
+                                    bucket.name
+                                } else {
+                                    null
+                                }
+                                showAddMemberDialog(
+                                    preselectedFamilyId = bucket.family?.id,
+                                    preselectedFamilyName = linkedName
+                                )
+                            }
+                        }, LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(6) })
+                    }
+                    val famPaid = fSum?.totalPaid ?: bucket.members.sumOf { m ->
+                        expenses.sumOf { exp -> exp.resolvedPayers.filter { it.memberId == m.id }.sumOf { it.amount } }
+                    }
+                    famHeader.addView(label("₹${formatAmount(famPaid)}", 14f, ink, true))
+                    val headerLp = margins(bottom = if (isCollapsed) 0 else 8)
+                    famCard.addView(famHeader, headerLp)
+
+                    val membersBody = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        visibility = if (isCollapsed) View.GONE else View.VISIBLE
+                    }
+                    if (bucket.members.isEmpty()) {
+                        membersBody.addView(label("No members yet — tap + Member to add.", 12f, muted, false))
+                    } else {
+                        bucket.members.forEachIndexed { mIdx, member ->
+                            membersBody.addView(
+                                buildMemberRow(member),
+                                margins(bottom = if (mIdx == bucket.members.lastIndex) 0 else 5)
+                            )
+                        }
+                    }
+                    famCard.addView(membersBody)
+
+                    toggleBtn.setOnClickListener {
+                        val nowCollapsed = if (bucket.key in collapsedFamilyKeys) {
+                            collapsedFamilyKeys.remove(bucket.key)
+                            false
+                        } else {
+                            collapsedFamilyKeys.add(bucket.key)
+                            true
+                        }
+                        toggleBtn.animate().rotation(if (nowCollapsed) -90f else 0f).setDuration(150L).start()
+                        toggleBtn.contentDescription =
+                            if (nowCollapsed) "Expand ${bucket.name}" else "Collapse ${bucket.name}"
+                        membersBody.visibility = if (nowCollapsed) View.GONE else View.VISIBLE
+                        headerLp.bottomMargin = if (nowCollapsed) 0 else dp(8)
+                        famHeader.layoutParams = headerLp
+                    }
+
+                    membersContainer.addView(
+                        famCard,
+                        margins(bottom = if (bIdx == buckets.lastIndex) 0 else 9)
                     )
                 }
-                membersContainer.addView(row, margins(bottom = 5))
             }
 
+            if (familySettlements.isNotEmpty()) {
+                val familyBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(Color.rgb(235, 243, 238), 12, Color.rgb(203, 224, 211))
+                }
+                familyBox.addView(label("FAMILY BALANCES", 11f, green, true), margins(bottom = 6))
+                familySettlements.forEachIndexed { idx, fs ->
+                    val lineRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    lineRow.addView(
+                        label("${fs.fromFamily} owes ${fs.toFamily}", 13f, ink, false),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                    lineRow.addView(label("₹${formatAmount(fs.amount)}", 13f, oweRed, true))
+                    familyBox.addView(
+                        lineRow,
+                        margins(bottom = if (idx == familySettlements.lastIndex) 0 else 5)
+                    )
+                }
+                membersContainer.addView(familyBox, margins(top = 8))
+            }
+
+            val personSettlements = settlements.filter {
+                !MultiFamilyHelper.isFamilyTargetId(it.fromMemberId) &&
+                    !MultiFamilyHelper.isFamilyTargetId(it.toMemberId)
+            }
+            if (personSettlements.isNotEmpty()) {
+                val summaryBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(Color.rgb(244, 247, 244), 12, line)
+                }
+                summaryBox.addView(label("PERSON BALANCES (1:1 INSIDE FAMILY)", 10.5f, muted, true), margins(bottom = 6))
+                personSettlements.forEachIndexed { index, settlement ->
+                    val fromName = memberNamesMap[settlement.fromMemberId] ?: "Unknown"
+                    val toName = memberNamesMap[settlement.toMemberId] ?: "Unknown"
+                    val lineRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val verb = if (fromName == "You") "owe" else "owes"
+                    lineRow.addView(
+                        label("$fromName $verb $toName", 13f, ink, false),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                    lineRow.addView(label("₹${formatAmount(settlement.amount)}", 13f, oweRed, true))
+                    summaryBox.addView(
+                        lineRow,
+                        margins(bottom = if (index == personSettlements.lastIndex) 0 else 5)
+                    )
+                }
+                membersContainer.addView(summaryBox, margins(top = 8))
+            }
+        } else if (members.isEmpty()) {
+            membersContainer.addView(label("Add people to track who paid.", 13f, muted, false))
+        } else {
+            members.forEach { member ->
+                membersContainer.addView(buildMemberRow(member), margins(bottom = 5))
+            }
             if (settlements.isNotEmpty()) {
                 val summaryBox = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
@@ -627,7 +855,163 @@ class GroupExpensesActivity : AppCompatActivity() {
     private fun displayMemberName(member: GroupMember): String =
         if (isCurrentUser(member)) "You" else member.name
 
-    private fun showAddMemberDialog() {
+    private fun showAddFamilyDialog() {
+        if (isPersonalGroup || !canDeleteGroup) return
+        val nameInput = input(
+            "Family name (e.g. Rao Family)",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        )
+        val ratioInput = input(
+            "Auto (member count)",
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        )
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(nameInput, margins(bottom = 10))
+            addView(label("Custom ratio (optional — leave blank to use family strength)", 12f, muted, false), margins(bottom = 4))
+            addView(ratioInput, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Add family")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Add", null)
+            .create()
+        dialog.setOnShowListener {
+            val addBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            addBtn.setOnClickListener {
+                val famName = nameInput.text.toString().trim()
+                val ratioRaw = ratioInput.text.toString().trim()
+                val ratioVal = if (ratioRaw.isEmpty()) null else ratioRaw.toDoubleOrNull()
+                val exists = families.any { it.name.trim().equals(famName, ignoreCase = true) }
+                when {
+                    famName.isBlank() -> nameInput.error = "Enter a family name"
+                    famName.length > 60 -> nameInput.error = "Family name must be 60 characters or fewer"
+                    exists -> nameInput.error = "That family already exists"
+                    ratioRaw.isNotEmpty() && (ratioVal == null || ratioVal <= 0.0 || ratioVal > 1000.0) ->
+                        ratioInput.error = "Enter a ratio between 0.01 and 1000"
+                    else -> {
+                        addBtn.isEnabled = false
+                        repository.addFamily(groupId, famName, ratioVal) { result ->
+                            if (isFinishing || isDestroyed) return@addFamily
+                            result.onSuccess {
+                                dialog.dismiss()
+                                loadGroupDetails(false)
+                                Toast.makeText(this, "$famName added", Toast.LENGTH_SHORT).show()
+                            }.onFailure { error ->
+                                addBtn.isEnabled = true
+                                Log.w("GroupExpenses", "Could not add family", error)
+                                Toast.makeText(this, "Couldn't add family.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showEditFamilyDialog(
+        family: GroupFamily?,
+        currentName: String,
+        familyMembers: List<GroupMember>
+    ) {
+        if (isPersonalGroup || !canDeleteGroup) return
+        val nameInput = input(
+            "Family name",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        ).apply { setText(currentName) }
+        val ratioInput = input(
+            "Auto (${familyMembers.size.coerceAtLeast(1)})",
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        ).apply {
+            family?.customRatio?.takeIf { it > 0.0 }?.let {
+                setText(MultiFamilyHelper.formatRatioShort(it))
+            }
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(nameInput, margins(bottom = 10))
+            addView(
+                label("Custom ratio (blank = family strength: ${familyMembers.size.coerceAtLeast(1)})", 12f, muted, false),
+                margins(bottom = 4)
+            )
+            addView(ratioInput, matchWrap())
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Edit family")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null)
+        if (family != null && familyMembers.isEmpty()) {
+            builder.setNeutralButton("Delete") { _, _ ->
+                repository.deleteFamily(groupId, family.id) { result ->
+                    if (isFinishing || isDestroyed) return@deleteFamily
+                    result.onSuccess {
+                        loadGroupDetails(false)
+                        Toast.makeText(this, "${family.name} deleted", Toast.LENGTH_SHORT).show()
+                    }.onFailure {
+                        Toast.makeText(this, "Couldn't delete family.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        val dialog = builder.create()
+        dialog.setOnShowListener {
+            val saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            saveBtn.setOnClickListener {
+                val newName = nameInput.text.toString().trim()
+                val ratioRaw = ratioInput.text.toString().trim()
+                val ratioVal = if (ratioRaw.isEmpty()) null else ratioRaw.toDoubleOrNull()
+                val exists = families.any { it.id != family?.id && it.name.trim().equals(newName, ignoreCase = true) }
+                when {
+                    newName.isBlank() -> nameInput.error = "Enter a family name"
+                    newName.length > 60 -> nameInput.error = "Family name must be 60 characters or fewer"
+                    exists -> nameInput.error = "That family already exists"
+                    ratioRaw.isNotEmpty() && (ratioVal == null || ratioVal <= 0.0 || ratioVal > 1000.0) ->
+                        ratioInput.error = "Enter a ratio between 0.01 and 1000"
+                    else -> {
+                        saveBtn.isEnabled = false
+                        if (family != null) {
+                            repository.updateFamily(groupId, family, newName, ratioVal, familyMembers) { result ->
+                                if (isFinishing || isDestroyed) return@updateFamily
+                                result.onSuccess {
+                                    dialog.dismiss()
+                                    loadGroupDetails(false)
+                                    Toast.makeText(this, "Family updated", Toast.LENGTH_SHORT).show()
+                                }.onFailure { error ->
+                                    saveBtn.isEnabled = true
+                                    Log.w("GroupExpenses", "Could not update family", error)
+                                    Toast.makeText(this, "Couldn't update family.", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        } else {
+                            repository.createFamilyAndAssignMembers(groupId, newName, ratioVal, familyMembers) { result ->
+                                if (isFinishing || isDestroyed) return@createFamilyAndAssignMembers
+                                result.onSuccess {
+                                    dialog.dismiss()
+                                    loadGroupDetails(false)
+                                    Toast.makeText(this, "Family updated", Toast.LENGTH_SHORT).show()
+                                }.onFailure { error ->
+                                    saveBtn.isEnabled = true
+                                    Log.w("GroupExpenses", "Could not create/assign family", error)
+                                    Toast.makeText(this, "Couldn't update family.", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showAddMemberDialog(
+        preselectedFamilyId: String? = null,
+        preselectedFamilyName: String? = null
+    ) {
         if (isPersonalGroup) return
         val nameInput = input(
             "Name",
@@ -644,12 +1028,15 @@ class GroupExpensesActivity : AppCompatActivity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
+            if (!preselectedFamilyName.isNullOrBlank()) {
+                addView(label("Family: $preselectedFamilyName (1:1 inside)", 12f, green, true), margins(bottom = 8))
+            }
             addView(nameInput, margins(bottom = 8))
             addView(phoneInput, margins(bottom = 8))
             addView(emailInput, matchWrap())
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Add person")
+            .setTitle(if (!preselectedFamilyName.isNullOrBlank()) "Add member" else "Add person")
             .setView(container)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Add", null)
@@ -676,7 +1063,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                     currentUser?.email?.trim()?.equals(email, ignoreCase = true) == true &&
                     currentGroup?.ownerUid == currentUser.uid
                 val emailOnGroup = email.isNotBlank() && currentGroup?.memberEmails
-                    ?.any { it.trim().equals(normalizedEmail, ignoreCase = true) } == true
+                    ?.any { it.trim().equals(normalizedEmail, ignoreCase = true) == true } == true
 
                 when {
                     name.isBlank() ->
@@ -699,7 +1086,10 @@ class GroupExpensesActivity : AppCompatActivity() {
                             groupId = groupId,
                             fullName = name,
                             email = email.ifBlank { null },
-                            phone = phone.ifBlank { null }
+                            phone = phone.ifBlank { null },
+                            familyId = preselectedFamilyId,
+                            family = preselectedFamilyName,
+                            splitRatio = 1.0
                         ) { result ->
                             if (isFinishing || isDestroyed) return@addMember
                             result.onSuccess {
@@ -754,6 +1144,9 @@ class GroupExpensesActivity : AppCompatActivity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
+            if (currentGroup?.isMultiFamily == true && !member.family.isNullOrBlank()) {
+                addView(label("Family: ${member.family} (1:1 inside)", 12f, green, true), margins(bottom = 8))
+            }
             addView(nameInput, margins(bottom = 8))
             addView(phoneInput, margins(bottom = 8))
             addView(emailInput, matchWrap())
@@ -793,7 +1186,10 @@ class GroupExpensesActivity : AppCompatActivity() {
                             member = member,
                             newName = newName,
                             newEmail = newEmail.ifBlank { null },
-                            newPhone = newPhone.ifBlank { null }
+                            newPhone = newPhone.ifBlank { null },
+                            newFamilyId = member.familyId,
+                            newFamily = member.family,
+                            newSplitRatio = 1.0
                         ) { result ->
                             if (isFinishing || isDestroyed) return@updateMember
                             result.onSuccess {
@@ -958,6 +1354,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         }
 
         Toast.makeText(this, "Preparing Excel report…", Toast.LENGTH_SHORT).show()
+        val snapshotFamilies = families.toList()
         exportExecutor.execute {
             val result = runCatching {
                 ExpenseExcelExporter.saveToDownloads(
@@ -966,7 +1363,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                     groupName = snapshotGroupName,
                     members = snapshotMembers,
                     expenses = snapshotExpenses,
-                    memberNames = snapshotNames
+                    memberNames = snapshotNames,
+                    families = snapshotFamilies
                 )
             }
             runOnUiThread {
@@ -1006,6 +1404,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             member.copy(contribution = paid)
         }
         val snapshotNames = memberNames.toMap()
+        val snapshotFamilies = families.toList()
 
         exportExecutor.execute {
             val result = runCatching {
@@ -1016,7 +1415,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                         groupName = snapshotGroupName,
                         members = snapshotMembers,
                         expenses = snapshotExpenses,
-                        memberNames = snapshotNames
+                        memberNames = snapshotNames,
+                        families = snapshotFamilies
                     )
                 } ?: throw IllegalStateException("Couldn't open selected file.")
             }
@@ -1157,7 +1557,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                     activity = this,
                     items = item,
                     memberNames = memberNames,
-                    showMemberTags = !isPersonalGroup && loadedMembers.size > 1
+                    showMemberTags = !isPersonalGroup &&
+                        (loadedMembers.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1))
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,

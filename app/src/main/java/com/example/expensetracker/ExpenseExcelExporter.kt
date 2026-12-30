@@ -33,6 +33,20 @@ object ExpenseExcelExporter {
         val amount: Double
     )
 
+    data class FamilySummary(
+        val familyName: String,
+        val memberCount: Int,
+        val totalRatio: Double,
+        val totalPaid: Double,
+        val netBalance: Double
+    )
+
+    data class FamilySettlement(
+        val fromFamily: String,
+        val toFamily: String,
+        val amount: Double
+    )
+
     data class ExportResult(
         val uri: Uri,
         val fileName: String
@@ -88,16 +102,80 @@ object ExpenseExcelExporter {
         return netByMember to settlements
     }
 
+    fun computeFamilyBalances(
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        memberNames: Map<String, String>,
+        families: List<GroupFamily> = emptyList()
+    ): Pair<List<FamilySummary>, List<FamilySettlement>> {
+        val (netByMember, _) = computeSplitBalances(expenses)
+        val paidByMember = mutableMapOf<String, Double>()
+        expenses.forEach { exp ->
+            exp.resolvedPayers.forEach { p ->
+                paidByMember[p.memberId] = (paidByMember[p.memberId] ?: 0.0) + p.amount
+            }
+        }
+        val buckets = MultiFamilyHelper.buildFamilyBuckets(
+            families = families,
+            members = members,
+            includeEmptyFamilies = true
+        )
+        val summaries = buckets.map { bucket ->
+            val famName = if (bucket.family == null && bucket.key.startsWith("unassigned_")) {
+                bucket.members.firstOrNull()?.let { memberNames[it.id] ?: it.name } ?: bucket.name
+            } else {
+                bucket.name
+            }
+            val famTargetId = bucket.family?.let { MultiFamilyHelper.familyTargetId(it.id) }
+            val extraPaid = famTargetId?.let { paidByMember[it] ?: 0.0 } ?: 0.0
+            val extraNet = famTargetId?.let { netByMember[it] ?: 0.0 } ?: 0.0
+            FamilySummary(
+                familyName = famName,
+                memberCount = bucket.members.size,
+                totalRatio = bucket.effectiveRatio,
+                totalPaid = bucket.members.sumOf { paidByMember[it.id] ?: 0.0 } + extraPaid,
+                netBalance = bucket.members.sumOf { netByMember[it.id] ?: 0.0 } + extraNet
+            )
+        }.sortedByDescending { it.totalPaid }
+
+        val debtors = summaries
+            .filter { it.netBalance < -0.009 }
+            .map { it.familyName to -it.netBalance }
+            .sortedByDescending { it.second }
+            .toMutableList()
+        val creditors = summaries
+            .filter { it.netBalance > 0.009 }
+            .map { it.familyName to it.netBalance }
+            .sortedByDescending { it.second }
+            .toMutableList()
+
+        val settlements = mutableListOf<FamilySettlement>()
+        var dIdx = 0
+        var cIdx = 0
+        while (dIdx < debtors.size && cIdx < creditors.size) {
+            val (debtor, debt) = debtors[dIdx]
+            val (creditor, credit) = creditors[cIdx]
+            val transfer = minOf(debt, credit)
+            if (transfer > 0.009) settlements += FamilySettlement(debtor, creditor, transfer)
+            val newDebt = debt - transfer
+            val newCredit = credit - transfer
+            if (newDebt <= 0.009) dIdx++ else debtors[dIdx] = debtor to newDebt
+            if (newCredit <= 0.009) cIdx++ else creditors[cIdx] = creditor to newCredit
+        }
+        return summaries to settlements
+    }
+
     fun saveToDownloads(
         context: Context,
         group: ExpenseGroup?,
         groupName: String,
         members: List<GroupMember>,
         expenses: List<Expense>,
-        memberNames: Map<String, String>
+        memberNames: Map<String, String>,
+        families: List<GroupFamily> = emptyList()
     ): ExportResult {
         val fileName = suggestedFileName(groupName)
-        val bytes = buildWorkbookBytes(group, groupName, members, expenses, memberNames)
+        val bytes = buildWorkbookBytes(group, groupName, members, expenses, memberNames, families)
 
         val resolver = context.contentResolver
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -132,9 +210,10 @@ object ExpenseExcelExporter {
         groupName: String,
         members: List<GroupMember>,
         expenses: List<Expense>,
-        memberNames: Map<String, String>
+        memberNames: Map<String, String>,
+        families: List<GroupFamily> = emptyList()
     ) {
-        val bytes = buildWorkbookBytes(group, groupName, members, expenses, memberNames)
+        val bytes = buildWorkbookBytes(group, groupName, members, expenses, memberNames, families)
         out.write(bytes)
         out.flush()
     }
@@ -144,7 +223,8 @@ object ExpenseExcelExporter {
         groupName: String,
         members: List<GroupMember>,
         expenses: List<Expense>,
-        memberNames: Map<String, String>
+        memberNames: Map<String, String>,
+        families: List<GroupFamily> = emptyList()
     ): ByteArray {
         val isPersonal = group?.isPersonal == true
         val includeContributions = !isPersonal
@@ -155,6 +235,8 @@ object ExpenseExcelExporter {
         val summaryXml = buildSummarySheet(
             groupName = groupName,
             isPersonal = isPersonal,
+            isMultiFamily = group?.isMultiFamily == true,
+            families = families,
             members = members,
             expenses = expenses,
             displayItemCount = displayItems.size,
@@ -249,6 +331,8 @@ object ExpenseExcelExporter {
     private fun buildSummarySheet(
         groupName: String,
         isPersonal: Boolean,
+        isMultiFamily: Boolean,
+        families: List<GroupFamily>,
         members: List<GroupMember>,
         expenses: List<Expense>,
         displayItemCount: Int,
@@ -408,7 +492,14 @@ object ExpenseExcelExporter {
                     else -> "Settled" to (if (odd) S_SETTLED_ODD else S_SETTLED_EVEN)
                 }
                 rows.append(rowXml(r, 21.0) {
-                    append(strCell("A$r", displayName, if (odd) S_TEXT_ODD else S_TEXT_EVEN))
+                    val nameCell = if (isMultiFamily) {
+                        val famName = member.familyId?.let { fid -> families.firstOrNull { it.id == fid }?.name }
+                            ?: member.family?.takeIf { it.isNotBlank() }
+                        if (!famName.isNullOrBlank()) "$displayName ($famName)" else displayName
+                    } else {
+                        displayName
+                    }
+                    append(strCell("A$r", nameCell, if (odd) S_TEXT_ODD else S_TEXT_EVEN))
                     append(strCell("B$r", contact, if (odd) S_TEXT_ODD else S_TEXT_EVEN))
                     append(numCell("C$r", member.contribution, if (odd) S_CURRENCY_ODD else S_CURRENCY_EVEN))
                     append(strCell("D$r", statusText, statusStyle))
@@ -423,6 +514,86 @@ object ExpenseExcelExporter {
                 append(emptyCell("D$r", S_TOTAL_LABEL))
             })
             r++
+
+            if (isMultiFamily && (families.isNotEmpty() || members.any { !it.family.isNullOrBlank() })) {
+                val (familySummaries, familySettlements) =
+                    computeFamilyBalances(members, expenses, memberNames, families)
+                rows.append(rowXml(r, 14.0) {})
+                r++
+                rows.append(rowXml(r, 22.0) {
+                    append(strCell("A$r", "Family Summary", S_SECTION))
+                    for (col in listOf("B", "C", "D")) append(emptyCell("$col$r", S_SECTION))
+                })
+                merges += "A$r:D$r"
+                r++
+                rows.append(rowXml(r, 24.0) {
+                    append(strCell("A$r", "Family", S_HEADER_LEFT))
+                    append(strCell("B$r", "Members / Ratio", S_HEADER_CENTER))
+                    append(strCell("C$r", "Total Paid (₹)", S_HEADER_RIGHT))
+                    append(strCell("D$r", "Balance", S_HEADER_CENTER))
+                })
+                r++
+                val famStartRow = r
+                familySummaries.forEachIndexed { idx, fs ->
+                    val odd = idx % 2 == 1
+                    val meta = "${fs.memberCount} ${if (fs.memberCount == 1) "member" else "members"} · Ratio ${formatRatioShort(fs.totalRatio)}"
+                    val (statusText, statusStyle) = when {
+                        fs.netBalance < -0.009 -> "Owes ₹${formatAmount(-fs.netBalance)}" to (if (odd) S_OWE_TEXT_ODD else S_OWE_TEXT_EVEN)
+                        fs.netBalance > 0.009 -> "Gets back ₹${formatAmount(fs.netBalance)}" to (if (odd) S_GET_TEXT_ODD else S_GET_TEXT_EVEN)
+                        else -> "Settled" to (if (odd) S_SETTLED_ODD else S_SETTLED_EVEN)
+                    }
+                    rows.append(rowXml(r, 21.0) {
+                        append(strCell("A$r", fs.familyName, if (odd) S_TEXT_ODD else S_TEXT_EVEN))
+                        append(strCell("B$r", meta, if (odd) S_TEXT_CENTER_ODD else S_TEXT_CENTER_EVEN))
+                        append(numCell("C$r", fs.totalPaid, if (odd) S_CURRENCY_ODD else S_CURRENCY_EVEN))
+                        append(strCell("D$r", statusText, statusStyle))
+                    })
+                    r++
+                }
+                rows.append(rowXml(r, 23.0) {
+                    append(strCell("A$r", "Total", S_TOTAL_LABEL))
+                    append(emptyCell("B$r", S_TOTAL_LABEL))
+                    append(formulaNumCell("C$r", "SUM(C$famStartRow:C${r - 1})", familySummaries.sumOf { it.totalPaid }, S_TOTAL_CURRENCY))
+                    append(emptyCell("D$r", S_TOTAL_LABEL))
+                })
+                r++
+
+                if (familySettlements.isNotEmpty()) {
+                    rows.append(rowXml(r, 14.0) {})
+                    r++
+                    rows.append(rowXml(r, 22.0) {
+                        append(strCell("A$r", "Family Balances (Who Owes Whom)", S_SECTION))
+                        for (col in listOf("B", "C", "D")) append(emptyCell("$col$r", S_SECTION))
+                    })
+                    merges += "A$r:D$r"
+                    r++
+                    rows.append(rowXml(r, 24.0) {
+                        append(strCell("A$r", "From Family", S_HEADER_LEFT))
+                        append(strCell("B$r", "Action", S_HEADER_CENTER))
+                        append(strCell("C$r", "To Family", S_HEADER_LEFT))
+                        append(strCell("D$r", "Amount (₹)", S_HEADER_RIGHT))
+                    })
+                    r++
+                    val fsStart = r
+                    familySettlements.forEachIndexed { idx, fs ->
+                        val odd = idx % 2 == 1
+                        rows.append(rowXml(r, 21.0) {
+                            append(strCell("A$r", fs.fromFamily, if (odd) S_TEXT_ODD else S_TEXT_EVEN))
+                            append(strCell("B$r", "owes", if (odd) S_TEXT_CENTER_ODD else S_TEXT_CENTER_EVEN))
+                            append(strCell("C$r", fs.toFamily, if (odd) S_TEXT_ODD else S_TEXT_EVEN))
+                            append(numCell("D$r", fs.amount, S_OWE_CURRENCY))
+                        })
+                        r++
+                    }
+                    rows.append(rowXml(r, 23.0) {
+                        append(strCell("A$r", "Total Unsettled", S_TOTAL_LABEL))
+                        append(emptyCell("B$r", S_TOTAL_LABEL))
+                        append(emptyCell("C$r", S_TOTAL_LABEL))
+                        append(formulaNumCell("D$r", "SUM(D$fsStart:D${r - 1})", familySettlements.sumOf { it.amount }, S_TOTAL_CURRENCY))
+                    })
+                    r++
+                }
+            }
 
             // Section: Split Balances (Who Owes Whom)
             if (settlements.isNotEmpty()) {
@@ -1103,6 +1274,10 @@ object ExpenseExcelExporter {
 
     private fun formatAmount(amount: Double): String =
         String.format(Locale.getDefault(), "%,.2f", amount)
+
+    private fun formatRatioShort(value: Double): String =
+        if (value % 1.0 == 0.0) String.format(Locale.US, "%.0f", value)
+        else String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
 
     private fun escapeXml(raw: String): String {
         val sb = StringBuilder(raw.length)
