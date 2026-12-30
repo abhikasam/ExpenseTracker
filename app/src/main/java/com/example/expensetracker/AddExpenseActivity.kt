@@ -14,11 +14,13 @@ import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.app.AlertDialog
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -69,7 +71,11 @@ class AddExpenseActivity : AppCompatActivity() {
     private val sharedCalcLabels = linkedMapOf<String, TextView>()
 
     // Split (one or more payers, split shares show who owes what) inputs
+    private val visiblePayerIds = linkedSetOf<String>()
+    private val splitPayerRows = linkedMapOf<String, LinearLayout>()
     private val splitPayerInputs = linkedMapOf<String, EditText>()
+    private val splitPayerRemoveBtns = linkedMapOf<String, ImageView>()
+
     private val splitMemberChecks = linkedMapOf<String, CheckBox>()
     private val splitShareInputs = linkedMapOf<String, EditText>()
     private val splitCalcLabels = linkedMapOf<String, TextView>()
@@ -101,6 +107,7 @@ class AddExpenseActivity : AppCompatActivity() {
 
     private lateinit var splitPayersCard: LinearLayout
     private lateinit var splitPayersTotalText: TextView
+    private lateinit var splitPayersAddBtn: ImageView
     private lateinit var splitPayersStatusText: TextView
 
     private lateinit var splitCard: LinearLayout
@@ -552,6 +559,72 @@ class AddExpenseActivity : AppCompatActivity() {
         return cardView
     }
 
+    private fun addMemberIconButton(description: String, onClick: () -> Unit): ImageView =
+        ImageView(this).apply {
+            setImageDrawable(
+                ExpenseSubcategories.iconDrawable("M12,5V19M5,12H19", green)
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = rounded(Color.rgb(231, 240, 234), 11)
+            contentDescription = description
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+    private fun removeMemberIconButton(description: String, onClick: () -> Unit): ImageView =
+        ImageView(this).apply {
+            setImageDrawable(
+                ExpenseSubcategories.iconDrawable("M6,6L18,18M18,6L6,18", muted)
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            contentDescription = description
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+    private fun showAddMembersDialog(
+        title: String,
+        alreadyVisible: Set<String>,
+        onAdd: (List<GroupMember>) -> Unit
+    ) {
+        val remaining = availableMembers.filter { it.id !in alreadyVisible }
+        if (remaining.isEmpty()) return
+        val names = remaining.map { ExpenseRowUi.displayMemberName(currentGroup, it) }.toTypedArray()
+        val checked = BooleanArray(remaining.size)
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMultiChoiceItems(names, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Add") { _, _ ->
+                val selected = remaining.filterIndexed { idx, _ -> checked[idx] }
+                if (selected.isNotEmpty()) onAdd(selected)
+            }
+            .show()
+    }
+
+    private fun defaultMemberId(): String? =
+        availableMembers.firstOrNull { ExpenseRowUi.isCurrentUser(currentGroup, it) }?.id
+            ?: availableMembers.firstOrNull()?.id
+
+    private fun refreshSplitPayersVisibility() {
+        val showRemove = visiblePayerIds.size > 1
+        availableMembers.forEach { member ->
+            val visible = member.id in visiblePayerIds
+            splitPayerRows[member.id]?.visibility = if (visible) View.VISIBLE else View.GONE
+            splitPayerRemoveBtns[member.id]?.visibility = if (visible && showRemove) View.VISIBLE else View.GONE
+        }
+        val hasRemaining = availableMembers.any { it.id !in visiblePayerIds }
+        if (::splitPayersAddBtn.isInitialized) {
+            splitPayersAddBtn.visibility = if (hasRemaining) View.VISIBLE else View.GONE
+        }
+    }
+
     private fun buildSplitPayersCard(
         existingSplitPayersByMember: Map<String, Double>,
         watcher: TextWatcher
@@ -565,17 +638,41 @@ class AddExpenseActivity : AppCompatActivity() {
             label("Paid by", 17f, ink, true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        splitPayersTotalText = label("Total: ₹0.00", 14f, green, true)
+        splitPayersTotalText = label("Total: ₹0.00", 13f, green, true)
         headerRow.addView(splitPayersTotalText)
+        splitPayersAddBtn = addMemberIconButton("Add payer") {
+            showAddMembersDialog("Add who paid", visiblePayerIds) { selected ->
+                selected.forEach { visiblePayerIds.add(it.id) }
+                refreshSplitPayersVisibility()
+                updateSummaries()
+                if (selected.size == 1) {
+                    splitPayerInputs[selected.first().id]?.requestFocus()
+                }
+            }
+        }
+        headerRow.addView(
+            splitPayersAddBtn,
+            LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(8) }
+        )
         cardView.addView(headerRow, margins(bottom = 6))
 
         cardView.addView(
-            label("Enter who paid how much (must match total).", 12f, muted, false),
+            label("Tap + to add more payers (amounts must match total).", 12f, muted, false),
             margins(bottom = 14)
         )
 
+        visiblePayerIds.clear()
+        val initialPayers = existingSplitPayersByMember.filter { it.value > 0.0 }.keys
+        if (initialPayers.isNotEmpty()) {
+            visiblePayerIds.addAll(initialPayers)
+        } else {
+            defaultMemberId()?.let { visiblePayerIds.add(it) }
+        }
+
+        splitPayerRows.clear()
         splitPayerInputs.clear()
-        availableMembers.forEachIndexed { index, member ->
+        splitPayerRemoveBtns.clear()
+        availableMembers.forEach { member ->
             val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -586,7 +683,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 label(baseName, 14f, ink, true).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
-                    setPadding(dp(10), 0, dp(10), 0)
+                    setPadding(dp(10), 0, dp(8), 0)
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
@@ -598,12 +695,28 @@ class AddExpenseActivity : AppCompatActivity() {
                 addTextChangedListener(watcher)
             }
             splitPayerInputs[member.id] = field
-            row.addView(field, LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT))
-            cardView.addView(row, margins(bottom = if (index == availableMembers.lastIndex) 14 else 10))
+            row.addView(field, LinearLayout.LayoutParams(dp(108), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val removeBtn = removeMemberIconButton("Remove $baseName from payers") {
+                suppressWatcher = true
+                try {
+                    field.setText("")
+                    field.error = null
+                } finally {
+                    suppressWatcher = false
+                }
+                visiblePayerIds.remove(member.id)
+                refreshSplitPayersVisibility()
+                updateSummaries()
+            }
+            splitPayerRemoveBtns[member.id] = removeBtn
+            row.addView(removeBtn, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginStart = dp(4) })
+            splitPayerRows[member.id] = row
+            cardView.addView(row, margins(bottom = 10))
         }
 
         splitPayersStatusText = label("Enter a total amount above.", 13f, muted, true)
-        cardView.addView(splitPayersStatusText, matchWrap())
+        cardView.addView(splitPayersStatusText, margins(top = 4))
+        refreshSplitPayersVisibility()
         return cardView
     }
 
@@ -901,7 +1014,8 @@ class AddExpenseActivity : AppCompatActivity() {
         splitPayersTotalText.text = "Total: ₹${formatAmount(total.coerceAtLeast(0.0))}"
         var sum = 0.0
         var hasInvalid = false
-        splitPayerInputs.values.forEach { field ->
+        splitPayerInputs.forEach { (memberId, field) ->
+            if (memberId !in visiblePayerIds) return@forEach
             val raw = field.text.toString().trim()
             val value = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
                 hasInvalid = true; 0.0
@@ -1086,6 +1200,7 @@ class AddExpenseActivity : AppCompatActivity() {
         val payers = mutableListOf<SplitShare>()
         var payerSum = 0.0
         for (member in availableMembers) {
+            if (member.id !in visiblePayerIds) continue
             val field = splitPayerInputs[member.id] ?: continue
             val raw = field.text.toString().trim()
             val paid = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull() ?: run {
