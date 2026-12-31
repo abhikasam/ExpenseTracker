@@ -284,11 +284,6 @@ class FamilyDetailsActivity : AppCompatActivity() {
         familyKey = bucket.key
         familyName = bucket.name
 
-        val ratioText = if (bucket.isCustomRatio) {
-            "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (custom)"
-        } else {
-            "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (auto)"
-        }
         val includedMembers = bucket.members.filter { it.includeInFamilySplit }
         val countText = if (includedMembers.size < bucket.members.size) {
             "${bucket.members.size} members (${includedMembers.size} included)"
@@ -296,7 +291,7 @@ class FamilyDetailsActivity : AppCompatActivity() {
             "${bucket.members.size} ${if (bucket.members.size == 1) "member" else "members"}"
         }
         titleText.text = bucket.name
-        subtitleText.text = listOfNotNull(groupName.ifBlank { null }, countText, ratioText).joinToString(" · ")
+        subtitleText.text = listOfNotNull(groupName.ifBlank { null }, countText).joinToString(" · ")
 
         if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
             activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&

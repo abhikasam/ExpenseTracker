@@ -530,7 +530,7 @@ object ExpenseExcelExporter {
                 r++
                 rows.append(rowXml(r, 24.0) {
                     append(strCell("A$r", "Family", S_HEADER_LEFT))
-                    append(strCell("B$r", "Members / Ratio", S_HEADER_CENTER))
+                    append(strCell("B$r", "Members", S_HEADER_CENTER))
                     append(strCell("C$r", "Total Paid (₹)", S_HEADER_RIGHT))
                     append(strCell("D$r", "Balance", S_HEADER_CENTER))
                 })
@@ -538,7 +538,7 @@ object ExpenseExcelExporter {
                 val famStartRow = r
                 familySummaries.forEachIndexed { idx, fs ->
                     val odd = idx % 2 == 1
-                    val meta = "${fs.memberCount} ${if (fs.memberCount == 1) "member" else "members"} · Ratio ${formatRatioShort(fs.totalRatio)}"
+                    val meta = "${fs.memberCount} ${if (fs.memberCount == 1) "member" else "members"}"
                     val (statusText, statusStyle) = when {
                         fs.netBalance < -0.009 -> "Owes ₹${formatAmount(-fs.netBalance)}" to (if (odd) S_OWE_TEXT_ODD else S_OWE_TEXT_EVEN)
                         fs.netBalance > 0.009 -> "Gets back ₹${formatAmount(fs.netBalance)}" to (if (odd) S_GET_TEXT_ODD else S_GET_TEXT_EVEN)
@@ -1276,10 +1276,6 @@ object ExpenseExcelExporter {
 
     private fun formatAmount(amount: Double): String =
         String.format(Locale.getDefault(), "%,.2f", amount)
-
-    private fun formatRatioShort(value: Double): String =
-        if (value % 1.0 == 0.0) String.format(Locale.US, "%.0f", value)
-        else String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
 
     private fun escapeXml(raw: String): String {
         val sb = StringBuilder(raw.length)

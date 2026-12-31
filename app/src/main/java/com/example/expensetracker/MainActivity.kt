@@ -477,7 +477,7 @@ class MainActivity : AppCompatActivity() {
             buttonTintList = android.content.res.ColorStateList.valueOf(green)
         }
         val multiFamilyHint = label(
-            "Group members into families with custom share ratios (e.g. 2:5:4).",
+            "Group members into families for family-wise expense tracking.",
             12f,
             muted,
             false

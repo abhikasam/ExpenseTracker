@@ -493,7 +493,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         peopleCard.addView(label(
             when {
                 isPersonalGroup -> "Only you can add expenses to this personal group."
-                isMultiFamilyGroup -> "Within a family, members split 1:1. Family ratio defaults to strength (editable)."
+                isMultiFamilyGroup -> "Within a family, members split 1:1. Tap a family to view balances."
                 else -> "Tap a person to view their expenses, or use the edit icon."
             },
             12f,
@@ -757,13 +757,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                         }
                     }
                     famTitleCol.addView(label("${bucket.name} ›", 14.5f, ink, true))
-                    val ratioTag = if (bucket.isCustomRatio) {
-                        "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (custom)"
-                    } else {
-                        "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (auto)"
-                    }
                     val countTag = "${bucket.members.size} ${if (bucket.members.size == 1) "member" else "members"}"
-                    famTitleCol.addView(label("$countTag · $ratioTag", 11f, muted, false))
+                    famTitleCol.addView(label(countTag, 11f, muted, false))
                     val fSum = summaryByName[bucket.name]
                     if (fSum != null) {
                         when {
@@ -984,16 +979,10 @@ class GroupExpensesActivity : AppCompatActivity() {
             "Family name (e.g. Rao Family)",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
         )
-        val ratioInput = input(
-            "Auto (member count)",
-            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        )
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
-            addView(nameInput, margins(bottom = 10))
-            addView(label("Custom ratio (optional — leave blank to use family strength)", 12f, muted, false), margins(bottom = 4))
-            addView(ratioInput, matchWrap())
+            addView(nameInput, matchWrap())
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Add family")
@@ -1005,18 +994,14 @@ class GroupExpensesActivity : AppCompatActivity() {
             val addBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             addBtn.setOnClickListener {
                 val famName = nameInput.text.toString().trim()
-                val ratioRaw = ratioInput.text.toString().trim()
-                val ratioVal = if (ratioRaw.isEmpty()) null else ratioRaw.toDoubleOrNull()
                 val exists = families.any { it.name.trim().equals(famName, ignoreCase = true) }
                 when {
                     famName.isBlank() -> nameInput.error = "Enter a family name"
                     famName.length > 60 -> nameInput.error = "Family name must be 60 characters or fewer"
                     exists -> nameInput.error = "That family already exists"
-                    ratioRaw.isNotEmpty() && (ratioVal == null || ratioVal <= 0.0 || ratioVal > 1000.0) ->
-                        ratioInput.error = "Enter a ratio between 0.01 and 1000"
                     else -> {
                         addBtn.isEnabled = false
-                        repository.addFamily(groupId, famName, ratioVal) { result ->
+                        repository.addFamily(groupId, famName) { result ->
                             if (isFinishing || isDestroyed) return@addFamily
                             result.onSuccess {
                                 dialog.dismiss()
@@ -1045,23 +1030,10 @@ class GroupExpensesActivity : AppCompatActivity() {
             "Family name",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
         ).apply { setText(currentName) }
-        val ratioInput = input(
-            "Auto (${familyMembers.size.coerceAtLeast(1)})",
-            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        ).apply {
-            family?.customRatio?.takeIf { it > 0.0 }?.let {
-                setText(MultiFamilyHelper.formatRatioShort(it))
-            }
-        }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
-            addView(nameInput, margins(bottom = 10))
-            addView(
-                label("Custom ratio (blank = family strength: ${familyMembers.size.coerceAtLeast(1)})", 12f, muted, false),
-                margins(bottom = 4)
-            )
-            addView(ratioInput, matchWrap())
+            addView(nameInput, matchWrap())
         }
         val builder = AlertDialog.Builder(this)
             .setTitle("Edit family")
@@ -1086,19 +1058,15 @@ class GroupExpensesActivity : AppCompatActivity() {
             val saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             saveBtn.setOnClickListener {
                 val newName = nameInput.text.toString().trim()
-                val ratioRaw = ratioInput.text.toString().trim()
-                val ratioVal = if (ratioRaw.isEmpty()) null else ratioRaw.toDoubleOrNull()
                 val exists = families.any { it.id != family?.id && it.name.trim().equals(newName, ignoreCase = true) }
                 when {
                     newName.isBlank() -> nameInput.error = "Enter a family name"
                     newName.length > 60 -> nameInput.error = "Family name must be 60 characters or fewer"
                     exists -> nameInput.error = "That family already exists"
-                    ratioRaw.isNotEmpty() && (ratioVal == null || ratioVal <= 0.0 || ratioVal > 1000.0) ->
-                        ratioInput.error = "Enter a ratio between 0.01 and 1000"
                     else -> {
                         saveBtn.isEnabled = false
                         if (family != null) {
-                            repository.updateFamily(groupId, family, newName, ratioVal, familyMembers) { result ->
+                            repository.updateFamily(groupId, family, newName, familyMembers) { result ->
                                 if (isFinishing || isDestroyed) return@updateFamily
                                 result.onSuccess {
                                     dialog.dismiss()
@@ -1111,7 +1079,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                                 }
                             }
                         } else {
-                            repository.createFamilyAndAssignMembers(groupId, newName, ratioVal, familyMembers) { result ->
+                            repository.createFamilyAndAssignMembers(groupId, newName, familyMembers) { result ->
                                 if (isFinishing || isDestroyed) return@createFamilyAndAssignMembers
                                 result.onSuccess {
                                     dialog.dismiss()

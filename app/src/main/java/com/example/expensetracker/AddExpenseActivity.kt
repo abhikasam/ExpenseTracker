@@ -51,6 +51,7 @@ class AddExpenseActivity : AppCompatActivity() {
     private enum class SharedInputMode { AMOUNT, PERCENT }
     private enum class PayerInputMode { BY_FAMILY, BY_MEMBER }
     private enum class SplitInputMode { EQUAL_FAMILY, EQUAL_PERSON, AMOUNT, PERCENT }
+    private enum class SplitSelectionTab { EQUAL_FAMILY, EQUAL_PERSON, UNEQUAL }
 
     private var groupId: String = ""
     private var groupName: String = ""
@@ -96,6 +97,8 @@ class AddExpenseActivity : AppCompatActivity() {
     private val splitFamilyChecks = linkedMapOf<String, CheckBox>()
     private val splitFamilyRatioInputs = linkedMapOf<String, EditText>()
     private val splitFamilyCalcLabels = linkedMapOf<String, TextView>()
+    private val splitSelectionByTab = mutableMapOf<SplitSelectionTab, MutableSet<String>>()
+    private val splitFamilySelectionByTab = mutableMapOf<SplitSelectionTab, MutableSet<String>>()
 
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var titleText: TextView
@@ -1257,6 +1260,7 @@ class AddExpenseActivity : AppCompatActivity() {
                             } finally {
                                 suppressWatcher = false
                             }
+                            updateCurrentTabSelectionFromViews()
                             updateSplitModeUi()
                             updateSummaries()
                         }
@@ -1322,6 +1326,7 @@ class AddExpenseActivity : AppCompatActivity() {
                                 } finally {
                                     suppressWatcher = false
                                 }
+                                updateCurrentTabSelectionFromViews()
                                 updateSplitModeUi()
                                 updateSummaries()
                             }
@@ -1383,6 +1388,7 @@ class AddExpenseActivity : AppCompatActivity() {
                                     suppressWatcher = false
                                 }
                             }
+                            updateCurrentTabSelectionFromViews()
                             updateSplitModeUi()
                             updateSummaries()
                         }
@@ -1418,6 +1424,7 @@ class AddExpenseActivity : AppCompatActivity() {
             }
         }
 
+        seedSplitSelectionsFromCurrentViews()
         splitStatusText = label("Select members to split among.", 13f, muted, true)
         cardView.addView(splitStatusText, matchWrap())
         return cardView
@@ -1532,14 +1539,64 @@ class AddExpenseActivity : AppCompatActivity() {
     private fun isMultiFamilySplitUi(): Boolean =
         currentGroup?.isMultiFamily == true && familyBuckets.isNotEmpty()
 
+    private fun selectionTabFor(mode: SplitInputMode): SplitSelectionTab = when (mode) {
+        SplitInputMode.EQUAL_FAMILY -> SplitSelectionTab.EQUAL_FAMILY
+        SplitInputMode.EQUAL_PERSON -> SplitSelectionTab.EQUAL_PERSON
+        SplitInputMode.AMOUNT, SplitInputMode.PERCENT -> SplitSelectionTab.UNEQUAL
+    }
+
+    private fun seedSplitSelectionsFromCurrentViews() {
+        val checkedMembers = splitMemberChecks.filterValues { it.isChecked }.keys
+        val checkedFamilies = splitFamilyChecks.filterValues { it.isChecked }.keys
+        splitSelectionByTab.clear()
+        splitFamilySelectionByTab.clear()
+        SplitSelectionTab.entries.forEach { tab ->
+            splitSelectionByTab[tab] = checkedMembers.toMutableSet()
+            splitFamilySelectionByTab[tab] = checkedFamilies.toMutableSet()
+        }
+    }
+
+    private fun updateCurrentTabSelectionFromViews() {
+        val tab = selectionTabFor(splitMode)
+        splitSelectionByTab[tab] = splitMemberChecks.filterValues { it.isChecked }.keys.toMutableSet()
+        splitFamilySelectionByTab[tab] = splitFamilyChecks.filterValues { it.isChecked }.keys.toMutableSet()
+    }
+
+    private fun applyTabSelectionToViews(tab: SplitSelectionTab) {
+        val savedMembers = splitSelectionByTab[tab] ?: return
+        val savedFamilies = splitFamilySelectionByTab[tab].orEmpty()
+        splitMemberChecks.forEach { (id, check) ->
+            val checked = id in savedMembers
+            check.isChecked = checked
+            if (!checked) {
+                splitShareInputs[id]?.setText("")
+                splitShareInputs[id]?.error = null
+            }
+        }
+        splitFamilyChecks.forEach { (key, check) ->
+            val bucket = familyBuckets.firstOrNull { it.key == key }
+            check.isChecked = if (bucket != null && bucket.members.isNotEmpty()) {
+                bucket.members.any { it.id in savedMembers }
+            } else {
+                key in savedFamilies
+            }
+        }
+    }
+
     private fun switchSplitMode(target: SplitInputMode) {
         if (splitMode == target) return
         val previous = splitMode
+        val previousTab = selectionTabFor(previous)
+        val targetTab = selectionTabFor(target)
         val total = amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0
-        val checkedMembers = availableMembers.filter { splitMemberChecks[it.id]?.isChecked == true }
         val multiFam = isMultiFamilySplitUi()
         suppressWatcher = true
         try {
+            updateCurrentTabSelectionFromViews()
+            if (previousTab != targetTab) {
+                applyTabSelectionToViews(targetTab)
+            }
+            val checkedMembers = availableMembers.filter { splitMemberChecks[it.id]?.isChecked == true }
             splitShareInputs.values.forEach { it.error = null }
             splitFamilyRatioInputs.values.forEach { it.error = null }
             when (target) {

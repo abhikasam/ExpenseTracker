@@ -446,32 +446,14 @@ internal object ExpenseRowUi {
                 }
             }
             if (!expensePaymentMethod.isNullOrBlank()) {
-                val pmPill = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(activity, 3), dp(activity, 1), dp(activity, 7), dp(activity, 1))
-                    background = rounded(activity, Color.rgb(240, 244, 241), 8)
-                    addView(
-                        ImageView(activity).apply {
-                            setImageDrawable(SettleUpActivity.paymentBadgeDrawable(expensePaymentMethod))
-                            scaleType = ImageView.ScaleType.FIT_CENTER
-                        },
-                        LinearLayout.LayoutParams(dp(activity, 14), dp(activity, 14)).apply {
-                            marginEnd = dp(activity, 4)
-                        }
-                    )
-                    addView(
-                        TextView(activity).apply {
-                            text = expensePaymentMethod
-                            textSize = 10f
-                            typeface = Typeface.DEFAULT_BOLD
-                            setTextColor(ink)
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        }
-                    )
-                }
-                tagsContainer.addView(pmPill)
+                tagsContainer.addView(
+                    ImageView(activity).apply {
+                        setImageDrawable(SettleUpActivity.paymentBadgeDrawable(expensePaymentMethod))
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        contentDescription = expensePaymentMethod
+                        layoutParams = ViewGroup.LayoutParams(dp(activity, 24), dp(activity, 24))
+                    }
+                )
             }
             details.addView(
                 tagsContainer,
@@ -717,21 +699,39 @@ internal object ExpenseRowUi {
 
             override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
                 val maxWidth = r - l - paddingLeft - paddingRight
-                var x = paddingLeft
-                var y = paddingTop
-                var lineHeight = 0
+                val lines = mutableListOf<Pair<Int, MutableList<android.view.View>>>()
+                var currentLine = mutableListOf<android.view.View>()
+                var currentWidth = 0
+                var currentHeight = 0
                 for (i in 0 until childCount) {
                     val child = getChildAt(i)
                     val cw = child.measuredWidth
                     val ch = child.measuredHeight
-                    if (x > paddingLeft && maxWidth > 0 && x - paddingLeft + cw > maxWidth) {
-                        x = paddingLeft
-                        y += lineHeight + verticalGap
-                        lineHeight = 0
+                    if (currentLine.isNotEmpty() && maxWidth > 0 && currentWidth + horizontalGap + cw > maxWidth) {
+                        lines += currentHeight to currentLine
+                        currentLine = mutableListOf(child)
+                        currentWidth = cw
+                        currentHeight = ch
+                    } else {
+                        if (currentLine.isNotEmpty()) currentWidth += horizontalGap
+                        currentLine += child
+                        currentWidth += cw
+                        currentHeight = maxOf(currentHeight, ch)
                     }
-                    child.layout(x, y, x + cw, y + ch)
-                    x += cw + horizontalGap
-                    lineHeight = maxOf(lineHeight, ch)
+                }
+                if (currentLine.isNotEmpty()) lines += currentHeight to currentLine
+
+                var y = paddingTop
+                lines.forEach { (lineHeight, views) ->
+                    var x = paddingLeft
+                    views.forEach { child ->
+                        val cw = child.measuredWidth
+                        val ch = child.measuredHeight
+                        val top = y + (lineHeight - ch) / 2
+                        child.layout(x, top, x + cw, top + ch)
+                        x += cw + horizontalGap
+                    }
+                    y += lineHeight + verticalGap
                 }
             }
         }

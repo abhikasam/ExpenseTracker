@@ -122,7 +122,6 @@ class FirestoreExpenseRepository(context: Context) {
                 mapOf(
                     FIELD_FAMILY_NAME to defaultFamilyName,
                     FIELD_FAMILY_NAME_LOWER to defaultFamilyName.lowercase(Locale.ROOT),
-                    FIELD_FAMILY_CUSTOM_RATIO to null,
                     FIELD_FAMILY_CREATED_AT to FieldValue.serverTimestamp()
                 )
             )
@@ -437,7 +436,6 @@ class FirestoreExpenseRepository(context: Context) {
     fun addFamily(
         groupId: String,
         name: String,
-        customRatio: Double? = null,
         onComplete: (Result<String>) -> Unit
     ) {
         val trimmed = name.trim()
@@ -445,12 +443,10 @@ class FirestoreExpenseRepository(context: Context) {
             .document(groupId)
             .collection(COLLECTION_FAMILIES)
             .document()
-        val cleanRatio = customRatio?.takeIf { it > 0.0 }
         familyRef.set(
             mapOf(
                 FIELD_FAMILY_NAME to trimmed,
                 FIELD_FAMILY_NAME_LOWER to trimmed.lowercase(Locale.ROOT),
-                FIELD_FAMILY_CUSTOM_RATIO to cleanRatio,
                 FIELD_FAMILY_CREATED_AT to FieldValue.serverTimestamp()
             )
         )
@@ -462,20 +458,17 @@ class FirestoreExpenseRepository(context: Context) {
         groupId: String,
         family: GroupFamily,
         newName: String,
-        newCustomRatio: Double?,
         affectedMembers: List<GroupMember> = emptyList(),
         onComplete: (Result<Unit>) -> Unit
     ) {
         val trimmed = newName.trim()
-        val cleanRatio = newCustomRatio?.takeIf { it > 0.0 }
         val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
         val batch = db.batch()
         batch.update(
             groupRef.collection(COLLECTION_FAMILIES).document(family.id),
             mapOf(
                 FIELD_FAMILY_NAME to trimmed,
-                FIELD_FAMILY_NAME_LOWER to trimmed.lowercase(Locale.ROOT),
-                FIELD_FAMILY_CUSTOM_RATIO to cleanRatio
+                FIELD_FAMILY_NAME_LOWER to trimmed.lowercase(Locale.ROOT)
             )
         )
         if (!trimmed.equals(family.name, ignoreCase = false)) {
@@ -495,12 +488,10 @@ class FirestoreExpenseRepository(context: Context) {
     fun createFamilyAndAssignMembers(
         groupId: String,
         name: String,
-        customRatio: Double?,
         affectedMembers: List<GroupMember>,
         onComplete: (Result<String>) -> Unit
     ) {
         val trimmed = name.trim()
-        val cleanRatio = customRatio?.takeIf { it > 0.0 }
         val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
         val familyRef = groupRef.collection(COLLECTION_FAMILIES).document()
         val batch = db.batch()
@@ -509,7 +500,6 @@ class FirestoreExpenseRepository(context: Context) {
             mapOf(
                 FIELD_FAMILY_NAME to trimmed,
                 FIELD_FAMILY_NAME_LOWER to trimmed.lowercase(Locale.ROOT),
-                FIELD_FAMILY_CUSTOM_RATIO to cleanRatio,
                 FIELD_FAMILY_CREATED_AT to FieldValue.serverTimestamp()
             )
         )
