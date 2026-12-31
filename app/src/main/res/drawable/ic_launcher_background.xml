@@ -19,11 +19,11 @@
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Soft subtle depth arcs -->
+    <!-- Soft subtle depth arcs extending cleanly past viewport bounds -->
     <path
-        android:pathData="M56,-14C86,-14 122,12 122,48C122,64 114,78 102,88L108,-14Z"
-        android:fillColor="#14FFFFFF" />
+        android:pathData="M34,-24C74,-24 128,8 128,58C128,70 126,80 122,88L128,-24Z"
+        android:fillColor="#12FFFFFF" />
     <path
-        android:pathData="M-10,74C16,62 48,70 72,96L72,118L-10,118Z"
-        android:fillColor="#10000000" />
+        android:pathData="M-18,70C14,58 50,68 74,98L74,124L-18,124Z"
+        android:fillColor="#14000000" />
 </vector>
