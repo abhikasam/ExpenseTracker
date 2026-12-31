@@ -5,36 +5,44 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Subtle top card peeking behind the wallet -->
-    <path
-        android:pathData="M36,34.5L65.5,27.5C68.2,26.9 70.9,28.5 71.5,31.2L73.2,38.5L36.5,38.5Z"
-        android:fillColor="#CFE2D6" />
-    <path
-        android:pathData="M41.5,35.5L63,30.5"
-        android:strokeColor="#285C49"
-        android:strokeWidth="1.8"
-        android:strokeLineCap="round"
-        android:strokeAlpha="0.35" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.90"
+        android:scaleY="0.90"
+        android:translateY="1.2">
 
-    <!-- Wallet main rounded body (inside 66dp safe zone: x 29..79, y 35..73) -->
-    <path
-        android:pathData="M35,36H71C74.87,36 78,39.13 78,43V67C78,70.87 74.87,74 71,74H35C31.13,74 28,70.87 28,67V43C28,39.13 31.13,36 35,36Z"
-        android:fillColor="#F7FAF8" />
+        <!-- Subtle top card peeking behind the wallet -->
+        <path
+            android:pathData="M36,34.5L65.5,27.5C68.2,26.9 70.9,28.5 71.5,31.2L73.2,38.5L36.5,38.5Z"
+            android:fillColor="#CFE2D6" />
+        <path
+            android:pathData="M41.5,35.5L63,30.5"
+            android:strokeColor="#285C49"
+            android:strokeWidth="1.8"
+            android:strokeLineCap="round"
+            android:strokeAlpha="0.35" />
 
-    <!-- Crisp wallet clasp flap on the right -->
-    <path
-        android:pathData="M67,49H79C79.55,49 80,49.45 80,50V60C80,60.55 79.55,61 79,61H67C63.69,61 61,58.31 61,55C61,51.69 63.69,49 67,49Z"
-        android:fillColor="#E1EEE6" />
-    <!-- Warm gold clasp button -->
-    <path
-        android:pathData="M67,52.2A2.8,2.8 0 1,1 67,57.8A2.8,2.8 0 1,1 67,52.2Z"
-        android:fillColor="#E8A938" />
+        <!-- Wallet main rounded body -->
+        <path
+            android:pathData="M35,36H71C74.87,36 78,39.13 78,43V67C78,70.87 74.87,74 71,74H35C31.13,74 28,70.87 28,67V43C28,39.13 31.13,36 35,36Z"
+            android:fillColor="#F7FAF8" />
 
-    <!-- Clean geometric Rupee (₹) emblem on the left face -->
-    <path
-        android:pathData="M39,46H53.5M39,51.4H53.5M43.5,46C47.5,46 49.8,48.1 49.8,51.4C49.8,54.8 47.2,57.1 43,57.1H39.4L49.2,66"
-        android:strokeColor="#214F3E"
-        android:strokeWidth="3.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        <!-- Crisp wallet clasp flap on the right -->
+        <path
+            android:pathData="M67,49H79C79.55,49 80,49.45 80,50V60C80,60.55 79.55,61 79,61H67C63.69,61 61,58.31 61,55C61,51.69 63.69,49 67,49Z"
+            android:fillColor="#E1EEE6" />
+        <!-- Warm gold clasp button -->
+        <path
+            android:pathData="M67,52.2A2.8,2.8 0 1,1 67,57.8A2.8,2.8 0 1,1 67,52.2Z"
+            android:fillColor="#E8A938" />
+
+        <!-- Clean geometric Rupee (₹) emblem on the left face -->
+        <path
+            android:pathData="M39,46H53.5M39,51.4H53.5M43.5,46C47.5,46 49.8,48.1 49.8,51.4C49.8,54.8 47.2,57.1 43,57.1H39.4L49.2,66"
+            android:strokeColor="#214F3E"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
 </vector>
