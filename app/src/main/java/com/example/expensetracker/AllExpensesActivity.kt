@@ -277,7 +277,8 @@ class AllExpensesActivity : AppCompatActivity() {
                         items = item,
                         memberNames = memberNames,
                         showMemberTags = currentGroup?.isPersonal != true &&
-                            (members.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1))
+                            (members.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1)),
+                        auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, members, item)
                     ) {
                         ExpenseRowUi.showItemOptions(
                             activity = this,
@@ -286,6 +287,7 @@ class AllExpensesActivity : AppCompatActivity() {
                             groupId = groupId,
                             items = item,
                             memberNames = memberNames,
+                            members = members,
                             onChanged = { loadTransactions() }
                         )
                     }

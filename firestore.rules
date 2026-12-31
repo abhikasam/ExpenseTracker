@@ -50,6 +50,12 @@ rules_version = '2';
 //   - expenseType: string | null (optional, "individual" | "shared" | "split") - expense mode
 //   - splitShares: list<map> | null (optional, <= 100 entries) - per-member owed shares for "split" expenses
 //   - splitPayers: list<map> | null (optional, <= 100 entries) - per-member paid amounts for "split" expenses
+//   - createdByUid: string | null (optional, immutable, 1..128 chars) - Auth UID of the user who added the expense
+//   - createdByName: string | null (optional, immutable, 1..80 chars) - display name snapshot of creator
+//   - updatedByUid: string | null (optional, 1..128 chars) - Auth UID of the user who last edited the expense
+//   - updatedByName: string | null (optional, 1..80 chars) - display name snapshot of last editor
+//   - editCount: int | null (optional, 0..1000000, non-decreasing) - number of edits after creation
+//   - lastEditChanges: list<string> | null (optional, max 20 entries) - human-readable before -> after diffs of the latest edit
 //   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
 //   - updatedAt: timestamp (required) - last update timestamp (server time)
 //
@@ -218,6 +224,17 @@ service cloud.firestore {
           ));
     }
 
+    function isValidEditCountUpdate() {
+      return !('editCount' in request.resource.data) ||
+        request.resource.data.editCount == null ||
+        (request.resource.data.editCount is int &&
+          request.resource.data.editCount >= (
+            !('editCount' in resource.data) || resource.data.editCount == null
+              ? 0
+              : resource.data.editCount
+          ));
+    }
+
     function isValidExpense(groupId, data) {
       return hasOnlyAllowedFields([
           'paidByMemberId',
@@ -231,6 +248,12 @@ service cloud.firestore {
           'expenseType',
           'splitShares',
           'splitPayers',
+          'createdByUid',
+          'createdByName',
+          'updatedByUid',
+          'updatedByName',
+          'editCount',
+          'lastEditChanges',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -256,6 +279,18 @@ service cloud.firestore {
           (data.splitShares is list && data.splitShares.size() >= 1 && data.splitShares.size() <= 100)) &&
         (!('splitPayers' in data) || data.splitPayers == null ||
           (data.splitPayers is list && data.splitPayers.size() >= 1 && data.splitPayers.size() <= 100)) &&
+        (!('createdByUid' in data) || data.createdByUid == null ||
+          (data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128)) &&
+        (!('createdByName' in data) || data.createdByName == null ||
+          (data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80)) &&
+        (!('updatedByUid' in data) || data.updatedByUid == null ||
+          (data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128)) &&
+        (!('updatedByName' in data) || data.updatedByName == null ||
+          (data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80)) &&
+        (!('editCount' in data) || data.editCount == null ||
+          (data.editCount is int && data.editCount >= 0 && data.editCount <= 1000000)) &&
+        (!('lastEditChanges' in data) || data.lastEditChanges == null ||
+          (data.lastEditChanges is list && data.lastEditChanges.size() <= 20)) &&
         (!('subcategory' in data) || data.subcategory == null ||
           (data.subcategory is string && data.subcategory.size() >= 1 && data.subcategory.size() <= 40)) &&
         data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
@@ -393,12 +428,17 @@ service cloud.firestore {
 
         allow create: if isGroupMemberById(groupId) &&
           isValidExpense(groupId, request.resource.data) &&
+          (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == request.auth.uid) &&
+          (!('updatedByUid' in request.resource.data) || request.resource.data.updatedByUid == request.auth.uid) &&
+          (!('editCount' in request.resource.data) || request.resource.data.editCount == null || request.resource.data.editCount == 0) &&
           request.resource.data.createdAt == request.time &&
           request.resource.data.updatedAt == request.time;
 
         allow update: if isGroupMemberById(groupId) &&
-          areImmutableFieldsUnchanged(['createdAt']) &&
+          areImmutableFieldsUnchanged(['createdAt', 'createdByUid', 'createdByName']) &&
           isValidExpense(groupId, request.resource.data) &&
+          (!('updatedByUid' in request.resource.data) || request.resource.data.updatedByUid == request.auth.uid) &&
+          isValidEditCountUpdate() &&
           request.resource.data.updatedAt == request.time;
 
         allow delete: if isGroupMemberById(groupId);

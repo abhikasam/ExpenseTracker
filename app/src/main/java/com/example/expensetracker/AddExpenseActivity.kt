@@ -253,7 +253,10 @@ class AddExpenseActivity : AppCompatActivity() {
                     }
                 }
                 familyBuckets = if (details.group.isMultiFamily) {
-                    MultiFamilyHelper.buildFamilyBuckets(availableFamilies, availableMembers, includeEmptyFamilies = true)
+                    ExpenseRowUi.sortFamilyBucketsCurrentUserFirst(
+                        details.group,
+                        MultiFamilyHelper.buildFamilyBuckets(availableFamilies, availableMembers, includeEmptyFamilies = true)
+                    )
                 } else {
                     emptyList()
                 }
@@ -400,6 +403,21 @@ class AddExpenseActivity : AppCompatActivity() {
             setPadding(0, dp(3), 0, dp(16))
         }
         formCard.addView(cardSubtitleText)
+        if (isEditMode) {
+            val auditItems = if (isEditSharedMode) existingSharedItems else listOfNotNull(editingExpense)
+            val auditDetail = ExpenseRowUi.buildAuditDetailText(currentGroup, availableMembers, auditItems)
+            if (!auditDetail.isNullOrBlank()) {
+                val auditBanner = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(Color.rgb(241, 246, 242), 12, line)
+                    addView(label(auditDetail, 12f, muted, false).apply {
+                        setLineSpacing(dp(2).toFloat(), 1f)
+                    })
+                }
+                formCard.addView(auditBanner, margins(bottom = 14))
+            }
+        }
 
         amountLabelText = label("Amount (₹)", 12f, muted, true)
         formCard.addView(amountLabelText, margins(bottom = 4))
@@ -2110,9 +2128,30 @@ class AddExpenseActivity : AppCompatActivity() {
         val successMsg = if (isEditMode) "Expense updated" else "Expense added"
         saveButton.isEnabled = false
 
+        val rawMemberNames = buildMap {
+            availableMembers.forEach { m -> put(m.id, m.name) }
+            availableFamilies.forEach { f -> put(MultiFamilyHelper.familyTargetId(f.id), f.name) }
+        }
+        val effectiveNewPayers = if (expenseType == EXPENSE_TYPE_SPLIT && splitPayers.isNotEmpty()) {
+            splitPayers
+        } else {
+            listOf(SplitShare(payer.id, amount))
+        }
         val existing = editingExpense
         when {
             isEditSharedMode && existingSharedItems.isNotEmpty() -> {
+                val editChanges = ExpenseRowUi.buildEditDiffLines(
+                    oldItems = existingSharedItems,
+                    newAmount = amount,
+                    newCategory = category,
+                    newSubcategory = selectedSubcategory,
+                    newNote = note,
+                    newDate = dateStr,
+                    newType = expenseType,
+                    newPayers = effectiveNewPayers,
+                    newShares = splitShares,
+                    rawMemberNames = rawMemberNames
+                )
                 repository.replaceSplitWithExpense(
                     groupId = groupId,
                     existingExpenses = existingSharedItems,
@@ -2125,7 +2164,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     subcategory = selectedSubcategory,
                     expenseType = expenseType,
                     splitShares = splitShares,
-                    splitPayers = splitPayers
+                    splitPayers = splitPayers,
+                    editChanges = editChanges
                 ) { result ->
                     if (isFinishing || isDestroyed) return@replaceSplitWithExpense
                     result.onSuccess {
@@ -2139,8 +2179,20 @@ class AddExpenseActivity : AppCompatActivity() {
                 }
             }
             existing != null -> {
+                val editChanges = ExpenseRowUi.buildEditDiffLines(
+                    oldItems = listOf(existing),
+                    newAmount = amount,
+                    newCategory = category,
+                    newSubcategory = selectedSubcategory,
+                    newNote = note,
+                    newDate = dateStr,
+                    newType = expenseType,
+                    newPayers = effectiveNewPayers,
+                    newShares = splitShares,
+                    rawMemberNames = rawMemberNames
+                )
                 repository.updateExpense(
-                    existing.copy(
+                    expense = existing.copy(
                         paidByMemberId = payer.id,
                         paidByUserUid = ExpenseRowUi.paidByUidFor(currentGroup, payer),
                         amount = amount,
@@ -2151,7 +2203,8 @@ class AddExpenseActivity : AppCompatActivity() {
                         expenseType = expenseType,
                         splitShares = splitShares,
                         splitPayers = splitPayers
-                    )
+                    ),
+                    editChanges = editChanges
                 ) { result ->
                     if (isFinishing || isDestroyed) return@updateExpense
                     result.onSuccess {
@@ -2276,10 +2329,27 @@ class AddExpenseActivity : AppCompatActivity() {
         val dateStr = ExpenseDateTime.formatForStorage(selectedDateTime)
         saveButton.isEnabled = false
 
+        val rawMemberNames = buildMap {
+            availableMembers.forEach { m -> put(m.id, m.name) }
+            availableFamilies.forEach { f -> put(MultiFamilyHelper.familyTargetId(f.id), f.name) }
+        }
+        val newSharedPayers = contributions.map { SplitShare(it.memberId, it.amount) }
         val splitId = editingSplitId
         val singleExisting = editingExpense
         when {
             splitId != null && existingSharedItems.isNotEmpty() -> {
+                val editChanges = ExpenseRowUi.buildEditDiffLines(
+                    oldItems = existingSharedItems,
+                    newAmount = contributions.sumOf { it.amount },
+                    newCategory = category,
+                    newSubcategory = selectedSubcategory,
+                    newNote = note,
+                    newDate = dateStr,
+                    newType = EXPENSE_TYPE_SHARED,
+                    newPayers = newSharedPayers,
+                    newShares = emptyList(),
+                    rawMemberNames = rawMemberNames
+                )
                 repository.updateSplitExpenses(
                     groupId = groupId,
                     splitId = splitId,
@@ -2288,7 +2358,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     category = category,
                     note = note,
                     date = dateStr,
-                    subcategory = selectedSubcategory
+                    subcategory = selectedSubcategory,
+                    editChanges = editChanges
                 ) { result ->
                     if (isFinishing || isDestroyed) return@updateSplitExpenses
                     result.onSuccess {
@@ -2302,6 +2373,18 @@ class AddExpenseActivity : AppCompatActivity() {
                 }
             }
             singleExisting != null -> {
+                val editChanges = ExpenseRowUi.buildEditDiffLines(
+                    oldItems = listOf(singleExisting),
+                    newAmount = contributions.sumOf { it.amount },
+                    newCategory = category,
+                    newSubcategory = selectedSubcategory,
+                    newNote = note,
+                    newDate = dateStr,
+                    newType = EXPENSE_TYPE_SHARED,
+                    newPayers = newSharedPayers,
+                    newShares = emptyList(),
+                    rawMemberNames = rawMemberNames
+                )
                 repository.updateSplitExpenses(
                     groupId = groupId,
                     splitId = UUID.randomUUID().toString(),
@@ -2310,7 +2393,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     category = category,
                     note = note,
                     date = dateStr,
-                    subcategory = selectedSubcategory
+                    subcategory = selectedSubcategory,
+                    editChanges = editChanges
                 ) { result ->
                     if (isFinishing || isDestroyed) return@updateSplitExpenses
                     result.onSuccess {

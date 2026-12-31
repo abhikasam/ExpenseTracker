@@ -358,7 +358,8 @@ class FamilyDetailsActivity : AppCompatActivity() {
 
             val shareNet = linkedMapOf<String, Double>()
 
-            bucket.members.forEachIndexed { idx, member ->
+            val sortedBucketMembers = ExpenseRowUi.sortMembersCurrentUserFirst(currentGroup, bucket.members)
+            sortedBucketMembers.forEachIndexed { idx, member ->
                 val shownName = ExpenseRowUi.displayMemberName(currentGroup, member)
                 val isIncluded = member.includeInFamilySplit
                 val paidTotal = (directPaidByMember[member.id] ?: 0.0) + if (isIncluded) equalFamLevelPaid else 0.0
@@ -518,7 +519,8 @@ class FamilyDetailsActivity : AppCompatActivity() {
                     activity = this,
                     items = items,
                     memberNames = memberNamesMap,
-                    showMemberTags = showTags
+                    showMemberTags = showTags,
+                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, allMembers, items)
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,
@@ -527,6 +529,7 @@ class FamilyDetailsActivity : AppCompatActivity() {
                         groupId = groupId,
                         items = items,
                         memberNames = memberNamesMap,
+                        members = allMembers,
                         onChanged = { loadDetails() }
                     )
                 }

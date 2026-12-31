@@ -69,8 +69,18 @@ data class Expense(
     val expenseType: String? = null,
     val splitShares: List<SplitShare> = emptyList(),
     val splitPayers: List<SplitShare> = emptyList(),
-    val createdAtMillis: Long = 0L
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+    val createdByUid: String? = null,
+    val createdByName: String? = null,
+    val updatedByUid: String? = null,
+    val updatedByName: String? = null,
+    val editCount: Int = 0,
+    val lastEditChanges: List<String> = emptyList()
 ) {
+    val wasEdited: Boolean
+        get() = editCount > 0 || (updatedAtMillis > 0L && createdAtMillis > 0L && updatedAtMillis - createdAtMillis > 2000L)
+
     val resolvedType: String
         get() = when {
             expenseType == EXPENSE_TYPE_SPLIT -> EXPENSE_TYPE_SPLIT

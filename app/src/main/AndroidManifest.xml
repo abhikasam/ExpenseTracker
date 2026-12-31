@@ -42,6 +42,9 @@
         <activity
             android:name=".CategoryBreakdownActivity"
             android:exported="false" />
+        <activity
+            android:name=".GroupActivityLogActivity"
+            android:exported="false" />
     </application>
 
 </manifest>

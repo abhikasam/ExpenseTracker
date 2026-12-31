@@ -355,7 +355,8 @@ class MemberDetailsActivity : AppCompatActivity() {
                     items = items,
                     memberNames = memberNames,
                     focusMemberId = member.id,
-                    showMemberTags = !isPersonal && (members.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1))
+                    showMemberTags = !isPersonal && (members.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1)),
+                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, members, items)
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,
@@ -364,6 +365,7 @@ class MemberDetailsActivity : AppCompatActivity() {
                         groupId = groupId,
                         items = items,
                         memberNames = memberNames,
+                        members = members,
                         onChanged = { loadDetails() }
                     )
                 }

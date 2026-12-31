@@ -323,7 +323,8 @@ class GroupExpensesActivity : AppCompatActivity() {
         groupTitleText = label(groupName, 22f, ink, true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = (resources.displayMetrics.widthPixels - dp(245)).coerceAtLeast(dp(80))
+            val reserved = if (canDeleteGroup) 297 else 145
+            maxWidth = (resources.displayMetrics.widthPixels - dp(reserved)).coerceAtLeast(dp(72))
         }
         titleRow.addView(
             groupTitleText,
@@ -357,6 +358,31 @@ class GroupExpensesActivity : AppCompatActivity() {
                 marginEnd = dp(4)
             }
         )
+        if (canDeleteGroup) {
+            topRow.addView(ImageView(this).apply {
+                setImageDrawable(
+                    ExpenseSubcategories.iconDrawable(
+                        "M12,8V12L15,14M3,12A9,9 0 1,0 5.64,5.64L3,8M3,3V8H8",
+                        green
+                    )
+                )
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(Color.rgb(231, 240, 234), 14)
+                contentDescription = "View expense activity"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    startActivity(
+                        Intent(this@GroupExpensesActivity, GroupActivityLogActivity::class.java)
+                            .putExtra(GroupActivityLogActivity.EXTRA_GROUP_ID, groupId)
+                            .putExtra(GroupActivityLogActivity.EXTRA_GROUP_NAME, groupName)
+                    )
+                }
+            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                marginStart = dp(8)
+            })
+        }
         topRow.addView(ImageView(this).apply {
             setImageDrawable(
                 ExpenseSubcategories.iconDrawable(
@@ -426,6 +452,20 @@ class GroupExpensesActivity : AppCompatActivity() {
         content.addView(filterContainer, margins(bottom = 14))
 
         val isMultiFamilyGroup = currentGroup?.isMultiFamily == true
+        val addExpenseButton = Button(this).apply {
+            text = "Add Expense"
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            background = rounded(green, 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { openAddExpenseScreen() }
+        }
+        if (isMultiFamilyGroup) {
+            content.addView(addExpenseButton, margins(bottom = 14))
+        }
+
         val peopleCard = card()
         val peopleHeading = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -463,17 +503,9 @@ class GroupExpensesActivity : AppCompatActivity() {
         peopleCard.addView(membersContainer)
         content.addView(peopleCard, margins(bottom = 14))
 
-        val addExpenseButton = Button(this).apply {
-            text = "Add Expense"
-            isAllCaps = false
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-            background = rounded(green, 14)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { openAddExpenseScreen() }
+        if (!isMultiFamilyGroup) {
+            content.addView(addExpenseButton, margins(bottom = 14))
         }
-        content.addView(addExpenseButton, margins(bottom = 14))
 
         val breakdownCard = card().apply {
             isClickable = true
@@ -606,7 +638,10 @@ class GroupExpensesActivity : AppCompatActivity() {
         }
 
         if (isMultiFamilyGroup) {
-            val buckets = MultiFamilyHelper.buildFamilyBuckets(families, members, includeEmptyFamilies = true)
+            val buckets = ExpenseRowUi.sortFamilyBucketsCurrentUserFirst(
+                currentGroup,
+                MultiFamilyHelper.buildFamilyBuckets(families, members, includeEmptyFamilies = true)
+            )
             val (familySummaries, familySettlements) =
                 ExpenseExcelExporter.computeFamilyBalances(members, expenses, memberNamesMap, families)
             val summaryByName = familySummaries.associateBy { it.familyName }
@@ -815,7 +850,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         } else if (members.isEmpty()) {
             membersContainer.addView(label("Add people to track who paid.", 13f, muted, false))
         } else {
-            members.forEach { member ->
+            ExpenseRowUi.sortMembersCurrentUserFirst(currentGroup, members).forEach { member ->
                 membersContainer.addView(buildMemberRow(member), margins(bottom = 5))
             }
             if (settlements.isNotEmpty()) {
@@ -1598,7 +1633,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                     items = item,
                     memberNames = memberNames,
                     showMemberTags = !isPersonalGroup &&
-                        (loadedMembers.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1))
+                        (loadedMembers.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1)),
+                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, loadedMembers, item)
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,
@@ -1607,6 +1643,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                         groupId = groupId,
                         items = item,
                         memberNames = memberNames,
+                        members = loadedMembers,
                         onChanged = { loadGroupDetails(false) }
                     )
                 }

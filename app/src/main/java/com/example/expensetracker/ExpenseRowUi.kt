@@ -15,6 +15,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.google.firebase.auth.FirebaseAuth
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 internal object ExpenseRowUi {
@@ -44,10 +46,204 @@ internal object ExpenseRowUi {
     fun displayMemberName(group: ExpenseGroup?, member: GroupMember): String =
         if (isCurrentUser(group, member)) "You" else member.name
 
+    fun sortMembersCurrentUserFirst(group: ExpenseGroup?, members: List<GroupMember>): List<GroupMember> =
+        members.sortedByDescending { isCurrentUser(group, it) }
+
+    fun sortFamilyBucketsCurrentUserFirst(
+        group: ExpenseGroup?,
+        buckets: List<MultiFamilyHelper.FamilyBucket>
+    ): List<MultiFamilyHelper.FamilyBucket> =
+        buckets
+            .map { bucket ->
+                bucket.copy(members = sortMembersCurrentUserFirst(group, bucket.members))
+            }
+            .sortedByDescending { bucket -> bucket.members.any { isCurrentUser(group, it) } }
+
     fun paidByUidFor(group: ExpenseGroup?, payer: GroupMember): String? {
         val user = FirebaseAuth.getInstance().currentUser ?: return null
         return payer.userUid ?: user.uid.takeIf { isCurrentUser(group, payer) }
     }
+
+    fun isGroupOwner(group: ExpenseGroup?): Boolean {
+        val user = FirebaseAuth.getInstance().currentUser ?: return false
+        return group != null && !group.isPersonal && group.ownerUid == user.uid
+    }
+
+    fun resolveAuditActorName(
+        members: List<GroupMember>,
+        uid: String?,
+        fallbackName: String?
+    ): String? {
+        val currentUid = FirebaseAuth.getInstance().currentUser?.uid
+        if (!uid.isNullOrBlank() && uid == currentUid) return "You"
+        if (!uid.isNullOrBlank()) {
+            val matched = members.firstOrNull { it.userUid == uid || it.id == uid }
+            if (matched != null && matched.name.isNotBlank()) return matched.name
+        }
+        return fallbackName?.takeIf { it.isNotBlank() }
+    }
+
+    fun buildAuditSummaryLine(
+        group: ExpenseGroup?,
+        members: List<GroupMember>,
+        items: List<Expense>
+    ): String? {
+        if (!isGroupOwner(group) || items.isEmpty()) return null
+        val creator = items
+            .filter { !it.createdByUid.isNullOrBlank() || !it.createdByName.isNullOrBlank() }
+            .minByOrNull { if (it.createdAtMillis > 0L) it.createdAtMillis else Long.MAX_VALUE }
+        val editor = items
+            .filter { it.wasEdited && (!it.updatedByUid.isNullOrBlank() || !it.updatedByName.isNullOrBlank()) }
+            .maxByOrNull { it.updatedAtMillis }
+        val addedBy = creator?.let { resolveAuditActorName(members, it.createdByUid, it.createdByName) }
+        val editedBy = editor?.let { resolveAuditActorName(members, it.updatedByUid, it.updatedByName) }
+        return when {
+            addedBy != null && editedBy != null -> "Added by $addedBy · Edited by $editedBy"
+            editedBy != null -> "Edited by $editedBy"
+            addedBy != null -> "Added by $addedBy"
+            else -> null
+        }
+    }
+
+    fun buildAuditDetailText(
+        group: ExpenseGroup?,
+        members: List<GroupMember>,
+        items: List<Expense>
+    ): String? {
+        if (!isGroupOwner(group) || items.isEmpty()) return null
+        val timeFmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+        val lines = mutableListOf<String>()
+        val creator = items
+            .filter { !it.createdByUid.isNullOrBlank() || !it.createdByName.isNullOrBlank() }
+            .minByOrNull { if (it.createdAtMillis > 0L) it.createdAtMillis else Long.MAX_VALUE }
+        creator?.let {
+            val name = resolveAuditActorName(members, it.createdByUid, it.createdByName) ?: return@let
+            val whenText = if (it.createdAtMillis > 0L) " · ${timeFmt.format(Date(it.createdAtMillis))}" else ""
+            lines += "Added by $name$whenText"
+        }
+        val editor = items
+            .filter { it.wasEdited && (!it.updatedByUid.isNullOrBlank() || !it.updatedByName.isNullOrBlank()) }
+            .maxByOrNull { it.updatedAtMillis }
+        editor?.let {
+            val name = resolveAuditActorName(members, it.updatedByUid, it.updatedByName) ?: return@let
+            val whenText = if (it.updatedAtMillis > 0L) " · ${timeFmt.format(Date(it.updatedAtMillis))}" else ""
+            lines += "Edited by $name$whenText"
+            it.lastEditChanges.forEach { change -> lines += "• $change" }
+        }
+        return if (lines.isEmpty()) null else lines.joinToString("\n")
+    }
+
+    fun buildEditDiffLines(
+        oldItems: List<Expense>,
+        newAmount: Double,
+        newCategory: String,
+        newSubcategory: String?,
+        newNote: String,
+        newDate: String,
+        newType: String,
+        newPayers: List<SplitShare>,
+        newShares: List<SplitShare>,
+        rawMemberNames: Map<String, String>
+    ): List<String> {
+        if (oldItems.isEmpty()) return emptyList()
+        val first = oldItems.first()
+        val oldIsShared = oldItems.size > 1 || first.resolvedType == EXPENSE_TYPE_SHARED
+        val oldType = if (oldIsShared) EXPENSE_TYPE_SHARED else first.resolvedType
+        val oldAmount = if (oldIsShared) oldItems.sumOf { it.amount } else first.amount
+        val oldCategory = first.category
+        val oldSubcategory = oldItems.firstNotNullOfOrNull { it.subcategory?.takeIf { s -> s.isNotBlank() } }
+        val oldNote = oldItems.firstNotNullOfOrNull { it.note.takeIf { n -> n.isNotBlank() } }.orEmpty()
+        val oldDate = first.date
+
+        val oldPayersMap = if (oldIsShared) {
+            oldItems.groupBy { it.paidByMemberId }.mapValues { (_, list) -> list.sumOf { it.amount } }
+        } else {
+            first.resolvedPayers.groupBy { it.memberId }.mapValues { (_, list) -> list.sumOf { it.amount } }
+        }.filterValues { it > 0.009 }
+        val newPayersMap = newPayers
+            .groupBy { it.memberId }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+            .filterValues { it > 0.009 }
+
+        val oldSharesMap = if (oldType == EXPENSE_TYPE_SPLIT) {
+            first.splitShares.groupBy { it.memberId }.mapValues { (_, list) -> list.sumOf { it.amount } }
+                .filterValues { it > 0.009 }
+        } else {
+            emptyMap()
+        }
+        val newSharesMap = if (newType == EXPENSE_TYPE_SPLIT) {
+            newShares.groupBy { it.memberId }.mapValues { (_, list) -> list.sumOf { it.amount } }
+                .filterValues { it > 0.009 }
+        } else {
+            emptyMap()
+        }
+
+        fun typeLabel(t: String): String = when (t) {
+            EXPENSE_TYPE_SPLIT -> "Split"
+            EXPENSE_TYPE_SHARED -> "Shared"
+            else -> "Individual"
+        }
+
+        fun mapsEqual(a: Map<String, Double>, b: Map<String, Double>): Boolean {
+            if (a.keys != b.keys) return false
+            return a.all { (k, v) -> kotlin.math.abs(v - (b[k] ?: 0.0)) <= 0.01 }
+        }
+
+        fun formatMap(m: Map<String, Double>): String {
+            if (m.isEmpty()) return "None"
+            return m.entries
+                .sortedBy { (rawMemberNames[it.key] ?: it.key).lowercase(Locale.ROOT) }
+                .joinToString(", ") { (id, amt) ->
+                    "${rawMemberNames[id] ?: "Unknown"} ₹${formatAmount(amt)}"
+                }
+        }
+
+        val diffs = mutableListOf<String>()
+        if (kotlin.math.abs(oldAmount - newAmount) > 0.009) {
+            diffs += "Amount: ₹${formatAmount(oldAmount)} → ₹${formatAmount(newAmount)}"
+        }
+        if (oldCategory != newCategory) {
+            diffs += "Category: $oldCategory → $newCategory"
+        }
+        val cleanNewSub = newSubcategory?.takeIf { it.isNotBlank() }
+        if (oldSubcategory != cleanNewSub) {
+            diffs += "Sub-category: ${oldSubcategory ?: "None"} → ${cleanNewSub ?: "None"}"
+        }
+        val cleanNewNote = newNote.trim()
+        if (oldNote != cleanNewNote) {
+            val oldNoteDisp = if (oldNote.isBlank()) "None" else "\"${oldNote.take(40)}\""
+            val newNoteDisp = if (cleanNewNote.isBlank()) "None" else "\"${cleanNewNote.take(40)}\""
+            diffs += "Note: $oldNoteDisp → $newNoteDisp"
+        }
+        if (oldDate != newDate) {
+            diffs += "Date: ${ExpenseDateTime.formatForRow(oldDate)} → ${ExpenseDateTime.formatForRow(newDate)}"
+        }
+        if (oldType != newType) {
+            diffs += "Type: ${typeLabel(oldType)} → ${typeLabel(newType)}"
+        }
+        if (!mapsEqual(oldPayersMap, newPayersMap)) {
+            diffs += "Paid by: ${formatMap(oldPayersMap)} → ${formatMap(newPayersMap)}"
+        }
+        if (!mapsEqual(oldSharesMap, newSharesMap)) {
+            diffs += "Split among: ${formatMap(oldSharesMap)} → ${formatMap(newSharesMap)}"
+        }
+        return diffs
+    }
+
+    private fun buildDialogHeader(activity: Activity, title: String, auditDetail: String?): LinearLayout =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(activity, 24), dp(activity, 18), dp(activity, 24), dp(activity, 8))
+            addView(label(activity, title, 18f, ink, true))
+            if (!auditDetail.isNullOrBlank()) {
+                addView(
+                    label(activity, auditDetail, 12f, muted, false).apply {
+                        setPadding(0, dp(activity, 6), 0, 0)
+                        setLineSpacing(dp(activity, 2).toFloat(), 1f)
+                    }
+                )
+            }
+        }
 
     fun buildTransactionRow(
         activity: Activity,
@@ -55,6 +251,7 @@ internal object ExpenseRowUi {
         memberNames: Map<String, String>,
         focusMemberId: String? = null,
         showMemberTags: Boolean = true,
+        auditSummary: String? = null,
         onClick: () -> Unit
     ): LinearLayout {
         val first = items.first()
@@ -183,6 +380,16 @@ internal object ExpenseRowUi {
             )
         }
 
+        if (!auditSummary.isNullOrBlank()) {
+            details.addView(
+                label(activity, auditSummary, 10.5f, muted, false).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(activity, 4), 0, 0)
+                }
+            )
+        }
+
         row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val rightColumn = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -238,17 +445,19 @@ internal object ExpenseRowUi {
         groupId: String,
         items: List<Expense>,
         memberNames: Map<String, String>,
+        members: List<GroupMember> = emptyList(),
         onChanged: () -> Unit
     ) {
         val first = items.first()
         val isShared = items.size > 1 || first.resolvedType == EXPENSE_TYPE_SHARED
         val isSplit = !isShared && first.resolvedType == EXPENSE_TYPE_SPLIT
         val groupName = group?.name.orEmpty()
+        val auditDetail = buildAuditDetailText(group, members, items)
         if (isShared) {
             val total = items.sumOf { it.amount }
             val splitId = first.splitId
             AlertDialog.Builder(activity)
-                .setTitle("${first.category} (Shared · ₹${formatAmount(total)})")
+                .setCustomTitle(buildDialogHeader(activity, "${first.category} (Shared · ₹${formatAmount(total)})", auditDetail))
                 .setItems(arrayOf("Edit shared", "Delete shared")) { _, choice ->
                     if (choice == 0) {
                         if (!splitId.isNullOrBlank()) {
@@ -298,7 +507,7 @@ internal object ExpenseRowUi {
             val expense = items.first()
             val title = if (isSplit) "${expense.category} (Split · ₹${formatAmount(expense.amount)})" else expense.category
             AlertDialog.Builder(activity)
-                .setTitle(title)
+                .setCustomTitle(buildDialogHeader(activity, title, auditDetail))
                 .setItems(arrayOf("Edit", "Delete")) { _, choice ->
                     if (choice == 0) {
                         activity.startActivity(

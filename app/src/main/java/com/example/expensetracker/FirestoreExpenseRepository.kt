@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -236,7 +237,16 @@ class FirestoreExpenseRepository(context: Context) {
                         expenseType = doc.getString(FIELD_EXPENSE_TYPE)?.takeIf { it.isNotBlank() },
                         splitShares = parsedShares,
                         splitPayers = parsedPayers,
-                        createdAtMillis = doc.getTimestamp(FIELD_EXPENSE_CREATED_AT)?.toDate()?.time ?: 0L
+                        createdAtMillis = doc.getTimestamp(FIELD_EXPENSE_CREATED_AT)?.toDate()?.time ?: 0L,
+                        updatedAtMillis = doc.getTimestamp(FIELD_EXPENSE_UPDATED_AT)?.toDate()?.time ?: 0L,
+                        createdByUid = doc.getString(FIELD_EXPENSE_CREATED_BY_UID)?.takeIf { it.isNotBlank() },
+                        createdByName = doc.getString(FIELD_EXPENSE_CREATED_BY_NAME)?.takeIf { it.isNotBlank() },
+                        updatedByUid = doc.getString(FIELD_EXPENSE_UPDATED_BY_UID)?.takeIf { it.isNotBlank() },
+                        updatedByName = doc.getString(FIELD_EXPENSE_UPDATED_BY_NAME)?.takeIf { it.isNotBlank() },
+                        editCount = (doc.getLong(FIELD_EXPENSE_EDIT_COUNT) ?: 0L).toInt().coerceAtLeast(0),
+                        lastEditChanges = (doc.get(FIELD_EXPENSE_LAST_EDIT_CHANGES) as? List<*>)
+                            ?.mapNotNull { (it as? String)?.takeIf { s -> s.isNotBlank() } }
+                            .orEmpty()
                     )
                 }.sortedWith(
                     compareByDescending<Expense> { it.date }
@@ -644,6 +654,7 @@ class FirestoreExpenseRepository(context: Context) {
             .document(groupId)
             .collection(COLLECTION_EXPENSES)
         val splitId = expensesRef.document().id
+        val actor = currentActor()
         val batch = db.batch()
         validContributions.forEach { contribution ->
             batch.set(
@@ -660,6 +671,11 @@ class FirestoreExpenseRepository(context: Context) {
                     FIELD_EXPENSE_TYPE to EXPENSE_TYPE_SHARED,
                     FIELD_EXPENSE_SPLIT_SHARES to null,
                     FIELD_EXPENSE_SPLIT_PAYERS to null,
+                    FIELD_EXPENSE_CREATED_BY_UID to actor.uid,
+                    FIELD_EXPENSE_CREATED_BY_NAME to actor.name,
+                    FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+                    FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+                    FIELD_EXPENSE_EDIT_COUNT to 0,
                     FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
                     FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
                 )
@@ -680,6 +696,7 @@ class FirestoreExpenseRepository(context: Context) {
         note: String,
         date: String,
         subcategory: String? = null,
+        editChanges: List<String> = emptyList(),
         onComplete: (Result<Unit>) -> Unit
     ) {
         val validContributions = contributions.filter { it.amount > 0.0 }
@@ -694,48 +711,60 @@ class FirestoreExpenseRepository(context: Context) {
             .groupBy { it.paidByMemberId }
             .mapValues { it.value.toMutableList() }
             .toMutableMap()
+        val actor = currentActor()
+        val sanitizedChanges = sanitizeEditChanges(editChanges)
         val batch = db.batch()
 
         validContributions.forEach { contribution ->
             val existingList = remainingByMember[contribution.memberId]
             val existingDoc = if (!existingList.isNullOrEmpty()) existingList.removeAt(0) else null
             if (existingDoc != null) {
-                batch.update(
-                    expensesRef.document(existingDoc.id),
-                    mapOf(
-                        FIELD_EXPENSE_PAID_BY_MEMBER_ID to contribution.memberId,
-                        FIELD_EXPENSE_PAID_BY_USER_UID to contribution.userUid,
-                        FIELD_EXPENSE_AMOUNT to contribution.amount,
-                        FIELD_EXPENSE_CATEGORY to category,
-                        FIELD_EXPENSE_SUBCATEGORY to subcategory,
-                        FIELD_EXPENSE_NOTE to note,
-                        FIELD_EXPENSE_DATE to date,
-                        FIELD_EXPENSE_SPLIT_ID to splitId,
-                        FIELD_EXPENSE_TYPE to EXPENSE_TYPE_SHARED,
-                        FIELD_EXPENSE_SPLIT_SHARES to null,
-                        FIELD_EXPENSE_SPLIT_PAYERS to null,
-                        FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
-                    )
+                val updateData = mutableMapOf<String, Any?>(
+                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to contribution.memberId,
+                    FIELD_EXPENSE_PAID_BY_USER_UID to contribution.userUid,
+                    FIELD_EXPENSE_AMOUNT to contribution.amount,
+                    FIELD_EXPENSE_CATEGORY to category,
+                    FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                    FIELD_EXPENSE_NOTE to note,
+                    FIELD_EXPENSE_DATE to date,
+                    FIELD_EXPENSE_SPLIT_ID to splitId,
+                    FIELD_EXPENSE_TYPE to EXPENSE_TYPE_SHARED,
+                    FIELD_EXPENSE_SPLIT_SHARES to null,
+                    FIELD_EXPENSE_SPLIT_PAYERS to null,
+                    FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+                    FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+                    FIELD_EXPENSE_EDIT_COUNT to (existingDoc.editCount + 1),
+                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
                 )
+                if (sanitizedChanges.isNotEmpty()) {
+                    updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = sanitizedChanges
+                }
+                batch.update(expensesRef.document(existingDoc.id), updateData)
             } else {
-                batch.set(
-                    expensesRef.document(),
-                    mapOf(
-                        FIELD_EXPENSE_PAID_BY_MEMBER_ID to contribution.memberId,
-                        FIELD_EXPENSE_PAID_BY_USER_UID to contribution.userUid,
-                        FIELD_EXPENSE_AMOUNT to contribution.amount,
-                        FIELD_EXPENSE_CATEGORY to category,
-                        FIELD_EXPENSE_SUBCATEGORY to subcategory,
-                        FIELD_EXPENSE_NOTE to note,
-                        FIELD_EXPENSE_DATE to date,
-                        FIELD_EXPENSE_SPLIT_ID to splitId,
-                        FIELD_EXPENSE_TYPE to EXPENSE_TYPE_SHARED,
-                        FIELD_EXPENSE_SPLIT_SHARES to null,
-                        FIELD_EXPENSE_SPLIT_PAYERS to null,
-                        FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
-                        FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
-                    )
+                val newData = mutableMapOf<String, Any?>(
+                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to contribution.memberId,
+                    FIELD_EXPENSE_PAID_BY_USER_UID to contribution.userUid,
+                    FIELD_EXPENSE_AMOUNT to contribution.amount,
+                    FIELD_EXPENSE_CATEGORY to category,
+                    FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                    FIELD_EXPENSE_NOTE to note,
+                    FIELD_EXPENSE_DATE to date,
+                    FIELD_EXPENSE_SPLIT_ID to splitId,
+                    FIELD_EXPENSE_TYPE to EXPENSE_TYPE_SHARED,
+                    FIELD_EXPENSE_SPLIT_SHARES to null,
+                    FIELD_EXPENSE_SPLIT_PAYERS to null,
+                    FIELD_EXPENSE_CREATED_BY_UID to actor.uid,
+                    FIELD_EXPENSE_CREATED_BY_NAME to actor.name,
+                    FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+                    FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+                    FIELD_EXPENSE_EDIT_COUNT to 0,
+                    FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
+                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
                 )
+                if (sanitizedChanges.isNotEmpty()) {
+                    newData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = sanitizedChanges
+                }
+                batch.set(expensesRef.document(), newData)
             }
         }
 
@@ -761,6 +790,7 @@ class FirestoreExpenseRepository(context: Context) {
         expenseType: String = EXPENSE_TYPE_INDIVIDUAL,
         splitShares: List<SplitShare> = emptyList(),
         splitPayers: List<SplitShare> = emptyList(),
+        editChanges: List<String> = emptyList(),
         onComplete: (Result<Unit>) -> Unit
     ) {
         val expensesRef = db.collection(COLLECTION_GROUPS)
@@ -770,25 +800,31 @@ class FirestoreExpenseRepository(context: Context) {
             ?: existingExpenses.firstOrNull()
         val sharesPayload = splitShares.toFirestoreShares()
         val payersPayload = splitPayers.toFirestoreShares()
+        val actor = currentActor()
+        val sanitizedChanges = sanitizeEditChanges(editChanges)
         val batch = db.batch()
         if (keeper != null) {
-            batch.update(
-                expensesRef.document(keeper.id),
-                mapOf(
-                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
-                    FIELD_EXPENSE_PAID_BY_USER_UID to paidByUserUid,
-                    FIELD_EXPENSE_AMOUNT to amount,
-                    FIELD_EXPENSE_CATEGORY to category,
-                    FIELD_EXPENSE_SUBCATEGORY to subcategory,
-                    FIELD_EXPENSE_NOTE to note,
-                    FIELD_EXPENSE_DATE to date,
-                    FIELD_EXPENSE_SPLIT_ID to null,
-                    FIELD_EXPENSE_TYPE to expenseType,
-                    FIELD_EXPENSE_SPLIT_SHARES to sharesPayload,
-                    FIELD_EXPENSE_SPLIT_PAYERS to payersPayload,
-                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
-                )
+            val updateData = mutableMapOf<String, Any?>(
+                FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
+                FIELD_EXPENSE_PAID_BY_USER_UID to paidByUserUid,
+                FIELD_EXPENSE_AMOUNT to amount,
+                FIELD_EXPENSE_CATEGORY to category,
+                FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                FIELD_EXPENSE_NOTE to note,
+                FIELD_EXPENSE_DATE to date,
+                FIELD_EXPENSE_SPLIT_ID to null,
+                FIELD_EXPENSE_TYPE to expenseType,
+                FIELD_EXPENSE_SPLIT_SHARES to sharesPayload,
+                FIELD_EXPENSE_SPLIT_PAYERS to payersPayload,
+                FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+                FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+                FIELD_EXPENSE_EDIT_COUNT to (keeper.editCount + 1),
+                FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
             )
+            if (sanitizedChanges.isNotEmpty()) {
+                updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = sanitizedChanges
+            }
+            batch.update(expensesRef.document(keeper.id), updateData)
             existingExpenses.filter { it.id != keeper.id }.forEach { obsolete ->
                 batch.delete(expensesRef.document(obsolete.id))
             }
@@ -807,6 +843,11 @@ class FirestoreExpenseRepository(context: Context) {
                     FIELD_EXPENSE_TYPE to expenseType,
                     FIELD_EXPENSE_SPLIT_SHARES to sharesPayload,
                     FIELD_EXPENSE_SPLIT_PAYERS to payersPayload,
+                    FIELD_EXPENSE_CREATED_BY_UID to actor.uid,
+                    FIELD_EXPENSE_CREATED_BY_NAME to actor.name,
+                    FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+                    FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+                    FIELD_EXPENSE_EDIT_COUNT to 0,
                     FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
                     FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
                 )
@@ -835,6 +876,7 @@ class FirestoreExpenseRepository(context: Context) {
             .document(groupId)
             .collection(COLLECTION_EXPENSES)
             .document()
+        val actor = currentActor()
         expenseRef.set(
             mapOf(
                 FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
@@ -847,6 +889,11 @@ class FirestoreExpenseRepository(context: Context) {
                 FIELD_EXPENSE_TYPE to expenseType,
                 FIELD_EXPENSE_SPLIT_SHARES to splitShares.toFirestoreShares(),
                 FIELD_EXPENSE_SPLIT_PAYERS to splitPayers.toFirestoreShares(),
+                FIELD_EXPENSE_CREATED_BY_UID to actor.uid,
+                FIELD_EXPENSE_CREATED_BY_NAME to actor.name,
+                FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+                FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+                FIELD_EXPENSE_EDIT_COUNT to 0,
                 FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
                 FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
             )
@@ -855,35 +902,46 @@ class FirestoreExpenseRepository(context: Context) {
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
 
-    fun updateExpense(expense: Expense, onComplete: (Result<Unit>) -> Unit) {
+    fun updateExpense(
+        expense: Expense,
+        editChanges: List<String> = emptyList(),
+        onComplete: (Result<Unit>) -> Unit
+    ) {
         val typeToSave = expense.resolvedType
+        val actor = currentActor()
+        val sanitizedChanges = sanitizeEditChanges(editChanges)
+        val updateData = mutableMapOf<String, Any?>(
+            FIELD_EXPENSE_PAID_BY_MEMBER_ID to expense.paidByMemberId,
+            FIELD_EXPENSE_PAID_BY_USER_UID to expense.paidByUserUid,
+            FIELD_EXPENSE_AMOUNT to expense.amount,
+            FIELD_EXPENSE_CATEGORY to expense.category,
+            FIELD_EXPENSE_SUBCATEGORY to expense.subcategory,
+            FIELD_EXPENSE_NOTE to expense.note,
+            FIELD_EXPENSE_DATE to expense.date,
+            FIELD_EXPENSE_TYPE to typeToSave,
+            FIELD_EXPENSE_SPLIT_SHARES to if (typeToSave == EXPENSE_TYPE_SPLIT) {
+                expense.splitShares.toFirestoreShares()
+            } else {
+                null
+            },
+            FIELD_EXPENSE_SPLIT_PAYERS to if (typeToSave == EXPENSE_TYPE_SPLIT) {
+                expense.splitPayers.toFirestoreShares()
+            } else {
+                null
+            },
+            FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+            FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+            FIELD_EXPENSE_EDIT_COUNT to (expense.editCount + 1),
+            FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+        )
+        if (sanitizedChanges.isNotEmpty()) {
+            updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = sanitizedChanges
+        }
         db.collection(COLLECTION_GROUPS)
             .document(expense.groupId)
             .collection(COLLECTION_EXPENSES)
             .document(expense.id)
-            .update(
-                mapOf(
-                    FIELD_EXPENSE_PAID_BY_MEMBER_ID to expense.paidByMemberId,
-                    FIELD_EXPENSE_PAID_BY_USER_UID to expense.paidByUserUid,
-                    FIELD_EXPENSE_AMOUNT to expense.amount,
-                    FIELD_EXPENSE_CATEGORY to expense.category,
-                    FIELD_EXPENSE_SUBCATEGORY to expense.subcategory,
-                    FIELD_EXPENSE_NOTE to expense.note,
-                    FIELD_EXPENSE_DATE to expense.date,
-                    FIELD_EXPENSE_TYPE to typeToSave,
-                    FIELD_EXPENSE_SPLIT_SHARES to if (typeToSave == EXPENSE_TYPE_SPLIT) {
-                        expense.splitShares.toFirestoreShares()
-                    } else {
-                        null
-                    },
-                    FIELD_EXPENSE_SPLIT_PAYERS to if (typeToSave == EXPENSE_TYPE_SPLIT) {
-                        expense.splitPayers.toFirestoreShares()
-                    } else {
-                        null
-                    },
-                    FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
-                )
-            )
+            .update(updateData)
             .addOnSuccessListener { onComplete(Result.success(Unit)) }
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
@@ -1172,8 +1230,27 @@ class FirestoreExpenseRepository(context: Context) {
         const val FIELD_EXPENSE_TYPE = "expenseType"
         const val FIELD_EXPENSE_SPLIT_SHARES = "splitShares"
         const val FIELD_EXPENSE_SPLIT_PAYERS = "splitPayers"
+        const val FIELD_EXPENSE_CREATED_BY_UID = "createdByUid"
+        const val FIELD_EXPENSE_CREATED_BY_NAME = "createdByName"
+        const val FIELD_EXPENSE_UPDATED_BY_UID = "updatedByUid"
+        const val FIELD_EXPENSE_UPDATED_BY_NAME = "updatedByName"
+        const val FIELD_EXPENSE_EDIT_COUNT = "editCount"
+        const val FIELD_EXPENSE_LAST_EDIT_CHANGES = "lastEditChanges"
         const val FIELD_EXPENSE_CREATED_AT = "createdAt"
         const val FIELD_EXPENSE_UPDATED_AT = "updatedAt"
+    }
+
+    private fun sanitizeEditChanges(changes: List<String>): List<String> =
+        changes.map { it.trim().take(240) }.filter { it.isNotEmpty() }.take(20)
+
+    private data class AuditActor(val uid: String?, val name: String?)
+
+    private fun currentActor(): AuditActor {
+        val user = FirebaseAuth.getInstance().currentUser ?: return AuditActor(null, null)
+        val rawName = user.displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: user.email?.substringBefore('@')?.trim()?.takeIf { it.isNotBlank() }
+            ?: "Member"
+        return AuditActor(user.uid, rawName.take(80))
     }
 
     private fun parseShareList(raw: Any?): List<SplitShare> {
