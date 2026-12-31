@@ -1,19 +1,26 @@
 package com.example.expensetracker
 
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.InputType
 import android.util.Log
+import android.util.Patterns
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -62,6 +69,11 @@ class FamilyDetailsActivity : AppCompatActivity() {
     private val oweRed = Color.rgb(176, 49, 57)
     private val canvas = Color.rgb(246, 248, 246)
     private val line = Color.rgb(229, 235, 231)
+    private val pencilPath = "M16.5,3.5A2.12,2.12 0 0,1 19.5,6.5L7,19L3,20L4,16ZM15,5L19,9"
+    private val canEditMembers: Boolean
+        get() = currentGroup?.let {
+            !it.isPersonal && it.ownerUid == FirebaseAuth.getInstance().currentUser?.uid
+        } == true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -439,6 +451,17 @@ class FamilyDetailsActivity : AppCompatActivity() {
                 }
                 col.addView(label(statusLine.first, 11.5f, statusLine.second, true))
                 row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (canEditMembers) {
+                    row.addView(ImageView(this).apply {
+                        setImageDrawable(ExpenseSubcategories.iconDrawable(pencilPath, green))
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(dp(7), dp(7), dp(7), dp(7))
+                        contentDescription = "Edit $shownName"
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { showEditMemberDialog(member) }
+                    }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(6) })
+                }
                 row.addView(label("₹${formatAmount(paidTotal)}", 14f, ink, true))
 
                 row.isClickable = true
@@ -457,7 +480,16 @@ class FamilyDetailsActivity : AppCompatActivity() {
             if (includedCount == 0) {
                 balancesCard.visibility = View.VISIBLE
                 balancesContainer.addView(
-                    label("Edit members in Families to include at least one person in within-family calculations.", 12.5f, muted, false)
+                    label(
+                        if (canEditMembers) {
+                            "Tap the edit icon next to a member to include them in within-family calculations."
+                        } else {
+                            "Ask the group owner to include at least one member in within-family calculations."
+                        },
+                        12.5f,
+                        muted,
+                        false
+                    )
                 )
             } else if (includedCount <= 1 && shareNet.values.none { abs(it) > 0.009 }) {
                 balancesCard.visibility = View.GONE
@@ -619,6 +651,141 @@ class FamilyDetailsActivity : AppCompatActivity() {
         return transfers
     }
 
+    private fun showEditMemberDialog(member: GroupMember) {
+        if (!canEditMembers) return
+        val isSelf = ExpenseRowUi.isCurrentUser(currentGroup, member)
+        val nameInput = input(
+            "Name",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        ).apply { setText(member.name) }
+        val phoneInput = input(
+            "Phone number (optional)",
+            InputType.TYPE_CLASS_PHONE
+        ).apply { member.phone?.let { setText(it) } }
+        val emailInput = input(
+            "Email address (optional)",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        ).apply { member.email?.let { setText(it) } }
+        val includeCheck = CheckBox(this).apply {
+            text = "Include in within-family calculations"
+            textSize = 13.5f
+            setTextColor(ink)
+            buttonTintList = ColorStateList.valueOf(green)
+            isChecked = member.includeInFamilySplit
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            if (!member.family.isNullOrBlank()) {
+                addView(label("Family: ${member.family} (1:1 inside)", 12f, green, true), margins(bottom = 8))
+            }
+            addView(nameInput, margins(bottom = 8))
+            if (!isSelf) {
+                addView(phoneInput, margins(bottom = 8))
+                addView(emailInput, margins(bottom = 8))
+            }
+            addView(includeCheck, matchWrap())
+            addView(
+                label(
+                    "Uncheck for kids or dependents who shouldn't owe a share inside the family.",
+                    11.5f,
+                    muted,
+                    false
+                ).apply { setPadding(dp(32), 0, 0, 0) },
+                matchWrap()
+            )
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (isSelf) "Edit my name" else "Edit person")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null)
+            .create()
+        dialog.setOnShowListener {
+            val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            saveButton.setOnClickListener {
+                val newName = nameInput.text.toString().trim()
+                val newPhone = if (isSelf) member.phone.orEmpty() else phoneInput.text.toString().trim()
+                val newEmail = if (isSelf) member.email.orEmpty() else emailInput.text.toString().trim()
+                val nameExists = allMembers.any {
+                    it.id != member.id && it.name.trim().equals(newName, ignoreCase = true)
+                }
+                val phoneExists = !isSelf && newPhone.isNotBlank() && allMembers.any {
+                    it.id != member.id && it.phone?.trim() == newPhone
+                }
+                val emailExists = !isSelf && newEmail.isNotBlank() && allMembers.any {
+                    it.id != member.id && it.email?.trim()?.equals(newEmail, ignoreCase = true) == true
+                }
+                when {
+                    newName.isBlank() -> nameInput.error = "Enter a name"
+                    newName.length > 80 -> nameInput.error = "Name must be 80 characters or fewer"
+                    nameExists -> nameInput.error = "That name is already in this group"
+                    !isSelf && newPhone.length > 24 -> phoneInput.error = "Phone number must be 24 characters or fewer"
+                    phoneExists -> phoneInput.error = "This phone number is already in the group"
+                    !isSelf && newEmail.isNotBlank() && !Patterns.EMAIL_ADDRESS.matcher(newEmail).matches() ->
+                        emailInput.error = "Enter a valid email address"
+                    emailExists -> emailInput.error = "This email is already in the group"
+                    else -> {
+                        saveButton.isEnabled = false
+                        val emailChanged = !isSelf && newEmail.isNotBlank() &&
+                            !newEmail.equals(member.email.orEmpty(), ignoreCase = true)
+                        repository.updateMember(
+                            groupId = groupId,
+                            member = member,
+                            newName = newName,
+                            newEmail = if (isSelf) member.email else newEmail.ifBlank { null },
+                            newPhone = if (isSelf) member.phone else newPhone.ifBlank { null },
+                            newFamilyId = member.familyId,
+                            newFamily = member.family,
+                            newSplitRatio = 1.0,
+                            newIncludeInFamilySplit = includeCheck.isChecked
+                        ) { result ->
+                            if (isFinishing || isDestroyed) return@updateMember
+                            result.onSuccess {
+                                dialog.dismiss()
+                                loadDetails()
+                                if (emailChanged && InviteEmailClient.isConfigured(this)) {
+                                    Toast.makeText(this, "Person updated. Sending invite email…", Toast.LENGTH_SHORT).show()
+                                    InviteEmailClient.sendInvite(
+                                        context = this,
+                                        to = newEmail,
+                                        nickname = newName,
+                                        groupName = groupName
+                                    ) { sendResult ->
+                                        if (isFinishing || isDestroyed) return@sendInvite
+                                        sendResult.onSuccess {
+                                            Toast.makeText(this, "Invite email sent to $newEmail", Toast.LENGTH_LONG).show()
+                                        }.onFailure { err ->
+                                            Log.w("FamilyDetails", "Invite email failed", err)
+                                            Toast.makeText(this, "Updated, but invite email couldn't be sent.", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                } else {
+                                    Toast.makeText(this, "Person updated", Toast.LENGTH_SHORT).show()
+                                }
+                            }.onFailure { error ->
+                                saveButton.isEnabled = true
+                                Log.w("FamilyDetails", "Could not update member", error)
+                                Toast.makeText(this, "Couldn't update this person.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun input(hintText: String, inputTypeValue: Int) = EditText(this).apply {
+        hint = hintText
+        inputType = inputTypeValue
+        textSize = 14f
+        setTextColor(ink)
+        setHintTextColor(muted)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = rounded(Color.rgb(248, 250, 249), 12, line)
+    }
+
     private fun formatAmount(amount: Double): String = String.format(Locale.getDefault(), "%,.2f", amount)
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
@@ -641,6 +808,8 @@ class FamilyDetailsActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun matchWrap() =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     private fun margins(left: Int = 0, top: Int = 0, right: Int = 0, bottom: Int = 0) =
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(left), dp(top), dp(right), dp(bottom))
