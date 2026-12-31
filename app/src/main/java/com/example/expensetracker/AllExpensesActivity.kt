@@ -251,7 +251,7 @@ class AllExpensesActivity : AppCompatActivity() {
                     if (parsed != null) monthLabelFormat.format(parsed) else monthKey
                 }.getOrDefault(monthKey)
                 val monthTotal = monthItems.sumOf { items ->
-                    if (items.size > 1) items.sumOf { it.amount } else items.first().amount
+                    items.filter { !it.isSettlement }.sumOf { it.amount }
                 }
 
                 val sectionHeader = LinearLayout(this).apply {

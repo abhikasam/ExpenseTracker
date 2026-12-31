@@ -302,11 +302,34 @@ class FamilyDetailsActivity : AppCompatActivity() {
 
         val directPaidByMember = mutableMapOf<String, Double>()
         val directShareByMember = mutableMapOf<String, Double>()
+        val directSettledPaidByMember = mutableMapOf<String, Double>()
+        val directSettledReceivedByMember = mutableMapOf<String, Double>()
         var famLevelPaid = 0.0
         var famLevelShare = 0.0
+        var famLevelSettledPaid = 0.0
+        var famLevelSettledReceived = 0.0
 
         filteredExpenses.forEach { exp ->
             if (exp.resolvedType != EXPENSE_TYPE_SPLIT || exp.splitShares.isEmpty()) return@forEach
+            if (exp.isSettlement) {
+                exp.resolvedPayers.forEach { payer ->
+                    when {
+                        payer.memberId in famMemberIds ->
+                            directSettledPaidByMember[payer.memberId] = (directSettledPaidByMember[payer.memberId] ?: 0.0) + payer.amount
+                        famTargetId != null && payer.memberId == famTargetId ->
+                            famLevelSettledPaid += payer.amount
+                    }
+                }
+                exp.splitShares.forEach { share ->
+                    when {
+                        share.memberId in famMemberIds ->
+                            directSettledReceivedByMember[share.memberId] = (directSettledReceivedByMember[share.memberId] ?: 0.0) + share.amount
+                        famTargetId != null && share.memberId == famTargetId ->
+                            famLevelSettledReceived += share.amount
+                    }
+                }
+                return@forEach
+            }
             exp.resolvedPayers.forEach { payer ->
                 when {
                     payer.memberId in famMemberIds ->
@@ -327,7 +350,9 @@ class FamilyDetailsActivity : AppCompatActivity() {
 
         val totalFamilyPaid = directPaidByMember.values.sum() + famLevelPaid
         val totalFamilyShare = directShareByMember.values.sum() + famLevelShare
-        val familyNet = totalFamilyPaid - totalFamilyShare
+        val totalSettledPaid = directSettledPaidByMember.values.sum() + famLevelSettledPaid
+        val totalSettledReceived = directSettledReceivedByMember.values.sum() + famLevelSettledReceived
+        val familyNet = (totalFamilyPaid - totalFamilyShare) + totalSettledPaid - totalSettledReceived
 
         heroPaidText.text = "₹${formatAmount(totalFamilyPaid)}"
         heroShareText.text = "Family share: ₹${formatAmount(totalFamilyShare)}"
@@ -354,6 +379,8 @@ class FamilyDetailsActivity : AppCompatActivity() {
         } else {
             val includedCount = includedMembers.size
             val equalFamLevelPaid = if (includedCount > 0) famLevelPaid / includedCount else 0.0
+            val equalFamLevelSettledPaid = if (includedCount > 0) famLevelSettledPaid / includedCount else 0.0
+            val equalFamLevelSettledReceived = if (includedCount > 0) famLevelSettledReceived / includedCount else 0.0
             val equalOfFamilyShare = if (includedCount > 0) totalFamilyShare / includedCount else 0.0
 
             val shareNet = linkedMapOf<String, Double>()
@@ -363,8 +390,10 @@ class FamilyDetailsActivity : AppCompatActivity() {
                 val shownName = ExpenseRowUi.displayMemberName(currentGroup, member)
                 val isIncluded = member.includeInFamilySplit
                 val paidTotal = (directPaidByMember[member.id] ?: 0.0) + if (isIncluded) equalFamLevelPaid else 0.0
+                val settledPaid = (directSettledPaidByMember[member.id] ?: 0.0) + if (isIncluded) equalFamLevelSettledPaid else 0.0
+                val settledReceived = (directSettledReceivedByMember[member.id] ?: 0.0) + if (isIncluded) equalFamLevelSettledReceived else 0.0
                 val expectedShare = if (isIncluded) equalOfFamilyShare else 0.0
-                val shareDelta = if (includedCount > 0) paidTotal - expectedShare else 0.0
+                val shareDelta = if (includedCount > 0) (paidTotal + settledPaid - settledReceived) - expectedShare else 0.0
                 shareNet[member.id] = shareDelta
 
                 val row = LinearLayout(this).apply {
@@ -446,7 +475,7 @@ class FamilyDetailsActivity : AppCompatActivity() {
                     background = rounded(Color.rgb(235, 243, 238), 12, Color.rgb(203, 224, 211))
                 }
                 sectionBox.addView(
-                    label("SPLIT OF FAMILY SHARE (₹${formatAmount(equalOfFamilyShare)} EACH)", 10.5f, green, true),
+                    label("SPLIT OF FAMILY SHARE (₹${formatAmount(equalOfFamilyShare)} EACH) · TAP TO SETTLE", 10f, green, true),
                     margins(bottom = 6)
                 )
                 if (settlements.isEmpty()) {
@@ -460,13 +489,38 @@ class FamilyDetailsActivity : AppCompatActivity() {
                         val lineRow = LinearLayout(this).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(6), dp(6), dp(6), dp(6))
+                            background = rounded(Color.WHITE, 10, Color.rgb(212, 226, 217))
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                val settleIntent = Intent(this@FamilyDetailsActivity, SettleUpActivity::class.java)
+                                    .putExtra(SettleUpActivity.EXTRA_GROUP_ID, groupId)
+                                    .putExtra(SettleUpActivity.EXTRA_GROUP_NAME, groupName)
+                                    .putExtra(SettleUpActivity.EXTRA_SUGGESTED_AMOUNT, amt)
+                                    .putExtra(SettleUpActivity.EXTRA_FROM_LABEL, fromName)
+                                    .putExtra(SettleUpActivity.EXTRA_TO_LABEL, toName)
+                                    .putExtra(SettleUpActivity.EXTRA_EXCLUDE_FAMILY_KEY, bucket.key)
+                                if (fromId == otherFamiliesKey) {
+                                    settleIntent.putExtra(SettleUpActivity.EXTRA_FROM_OTHER_FAMILIES, true)
+                                } else {
+                                    settleIntent.putExtra(SettleUpActivity.EXTRA_FROM_MEMBER_ID, fromId)
+                                }
+                                if (toId == otherFamiliesKey) {
+                                    settleIntent.putExtra(SettleUpActivity.EXTRA_TO_OTHER_FAMILIES, true)
+                                } else {
+                                    settleIntent.putExtra(SettleUpActivity.EXTRA_TO_MEMBER_ID, toId)
+                                }
+                                startActivity(settleIntent)
+                            }
                         }
                         lineRow.addView(
                             label("$fromName $verb $toName", 13f, ink, false),
                             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                         )
                         lineRow.addView(label("₹${formatAmount(amt)}", 13f, amtColor, true))
-                        sectionBox.addView(lineRow, margins(bottom = if (idx == settlements.lastIndex) 0 else 4))
+                        lineRow.addView(label(" ›", 14f, green, true))
+                        sectionBox.addView(lineRow, margins(bottom = if (idx == settlements.lastIndex) 0 else 5))
                     }
                 }
                 balancesContainer.addView(sectionBox, margins(bottom = if (abs(familyNet) > 0.009) 10 else 0))

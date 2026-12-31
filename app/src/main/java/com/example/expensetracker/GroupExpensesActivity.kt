@@ -626,7 +626,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                 }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(6) })
             }
             val paidForPeriod = expenses.sumOf { exp ->
-                exp.resolvedPayers.filter { it.memberId == member.id }.sumOf { it.amount }
+                if (exp.isSettlement) 0.0
+                else exp.resolvedPayers.filter { it.memberId == member.id }.sumOf { it.amount }
             }
             row.addView(label("₹${formatAmount(paidForPeriod)}", 14f, ink, true))
             row.isClickable = true
@@ -805,7 +806,10 @@ class GroupExpensesActivity : AppCompatActivity() {
                         ).apply { marginEnd = dp(6) })
                     }
                     val famPaid = fSum?.totalPaid ?: bucket.members.sumOf { m ->
-                        expenses.sumOf { exp -> exp.resolvedPayers.filter { it.memberId == m.id }.sumOf { it.amount } }
+                        expenses.sumOf { exp ->
+                            if (exp.isSettlement) 0.0
+                            else exp.resolvedPayers.filter { it.memberId == m.id }.sumOf { it.amount }
+                        }
                     }
                     famHeader.addView(label("₹${formatAmount(famPaid)}", 14f, ink, true))
                     val headerLp = margins(bottom = if (isCollapsed) 0 else 8)
@@ -850,22 +854,49 @@ class GroupExpensesActivity : AppCompatActivity() {
             }
 
             if (familySettlements.isNotEmpty()) {
+                val bucketByDisplayName = buckets.associateBy { bucket ->
+                    if (bucket.family == null && bucket.key.startsWith("unassigned_")) {
+                        bucket.members.firstOrNull()?.let { memberNamesMap[it.id] ?: it.name } ?: bucket.name
+                    } else {
+                        bucket.name
+                    }
+                }
                 val familyBox = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(12), dp(10), dp(12), dp(10))
                     background = rounded(Color.rgb(235, 243, 238), 12, Color.rgb(203, 224, 211))
                 }
-                familyBox.addView(label("FAMILY BALANCES", 11f, green, true), margins(bottom = 6))
+                familyBox.addView(label("FAMILY BALANCES · TAP TO SETTLE", 10.5f, green, true), margins(bottom = 6))
                 familySettlements.forEachIndexed { idx, fs ->
+                    val fromBucket = bucketByDisplayName[fs.fromFamily]
+                    val toBucket = bucketByDisplayName[fs.toFamily]
                     val lineRow = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(6), dp(6), dp(6), dp(6))
+                        background = rounded(Color.WHITE, 10, Color.rgb(212, 226, 217))
+                        isClickable = fromBucket != null && toBucket != null
+                        isFocusable = fromBucket != null && toBucket != null
+                        setOnClickListener {
+                            if (fromBucket == null || toBucket == null) return@setOnClickListener
+                            startActivity(
+                                Intent(this@GroupExpensesActivity, SettleUpActivity::class.java)
+                                    .putExtra(SettleUpActivity.EXTRA_GROUP_ID, groupId)
+                                    .putExtra(SettleUpActivity.EXTRA_GROUP_NAME, groupName)
+                                    .putExtra(SettleUpActivity.EXTRA_SUGGESTED_AMOUNT, fs.amount)
+                                    .putExtra(SettleUpActivity.EXTRA_FROM_LABEL, fs.fromFamily)
+                                    .putExtra(SettleUpActivity.EXTRA_TO_LABEL, fs.toFamily)
+                                    .putExtra(SettleUpActivity.EXTRA_FROM_FAMILY_KEY, fromBucket.key)
+                                    .putExtra(SettleUpActivity.EXTRA_TO_FAMILY_KEY, toBucket.key)
+                            )
+                        }
                     }
                     lineRow.addView(
                         label("${fs.fromFamily} owes ${fs.toFamily}", 13f, ink, false),
                         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     )
                     lineRow.addView(label("₹${formatAmount(fs.amount)}", 13f, oweRed, true))
+                    lineRow.addView(label(" ›", 14f, green, true))
                     familyBox.addView(
                         lineRow,
                         margins(bottom = if (idx == familySettlements.lastIndex) 0 else 5)
@@ -885,13 +916,29 @@ class GroupExpensesActivity : AppCompatActivity() {
                     setPadding(dp(12), dp(10), dp(12), dp(10))
                     background = rounded(Color.rgb(244, 247, 244), 12, line)
                 }
-                summaryBox.addView(label("SPLIT BALANCES", 11f, muted, true), margins(bottom = 6))
+                summaryBox.addView(label("SPLIT BALANCES · TAP TO SETTLE", 10.5f, muted, true), margins(bottom = 6))
                 settlements.forEachIndexed { index, settlement ->
                     val fromName = memberNamesMap[settlement.fromMemberId] ?: "Unknown"
                     val toName = memberNamesMap[settlement.toMemberId] ?: "Unknown"
                     val lineRow = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(6), dp(6), dp(6), dp(6))
+                        background = rounded(Color.WHITE, 10, line)
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            startActivity(
+                                Intent(this@GroupExpensesActivity, SettleUpActivity::class.java)
+                                    .putExtra(SettleUpActivity.EXTRA_GROUP_ID, groupId)
+                                    .putExtra(SettleUpActivity.EXTRA_GROUP_NAME, groupName)
+                                    .putExtra(SettleUpActivity.EXTRA_SUGGESTED_AMOUNT, settlement.amount)
+                                    .putExtra(SettleUpActivity.EXTRA_FROM_LABEL, fromName)
+                                    .putExtra(SettleUpActivity.EXTRA_TO_LABEL, toName)
+                                    .putExtra(SettleUpActivity.EXTRA_FROM_MEMBER_ID, settlement.fromMemberId)
+                                    .putExtra(SettleUpActivity.EXTRA_TO_MEMBER_ID, settlement.toMemberId)
+                            )
+                        }
                     }
                     val verb = if (fromName == "You") "owe" else "owes"
                     lineRow.addView(
@@ -899,6 +946,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     )
                     lineRow.addView(label("₹${formatAmount(settlement.amount)}", 13f, oweRed, true))
+                    lineRow.addView(label(" ›", 14f, green, true))
                     summaryBox.addView(
                         lineRow,
                         margins(bottom = if (index == settlements.lastIndex) 0 else 5)
@@ -1592,13 +1640,14 @@ class GroupExpensesActivity : AppCompatActivity() {
             activeFilter = ExpenseDateFilter.Filter()
         }
         val scopedExpenses = ExpenseDateFilter.filterExpenses(expenses, activeFilter)
-        summaryText.text = "₹${formatAmount(scopedExpenses.sumOf { it.amount })}"
+        val nonSettlementExpenses = scopedExpenses.filter { !it.isSettlement }
+        summaryText.text = "₹${formatAmount(nonSettlementExpenses.sumOf { it.amount })}"
         summaryPeriod.text = activeFilter.displayLabel()
         filterBar.render(activeFilter, expenses)
 
         renderMembers(loadedMembers, scopedExpenses)
         categoryBreakdown.removeAllViews()
-        val totals = scopedExpenses.groupBy { it.category }
+        val totals = nonSettlementExpenses.groupBy { it.category }
             .mapValues { entry -> entry.value.sumOf { it.amount } }
             .toList()
             .sortedByDescending { it.second }

@@ -111,6 +111,7 @@ object ExpenseExcelExporter {
         val (netByMember, _) = computeSplitBalances(expenses)
         val paidByMember = mutableMapOf<String, Double>()
         expenses.forEach { exp ->
+            if (exp.isSettlement) return@forEach
             exp.resolvedPayers.forEach { p ->
                 paidByMember[p.memberId] = (paidByMember[p.memberId] ?: 0.0) + p.amount
             }
@@ -344,8 +345,9 @@ object ExpenseExcelExporter {
         val merges = mutableListOf<String>()
         val rows = StringBuilder()
 
-        val totalSpent = expenses.sumOf { it.amount }
-        val thisMonthSpent = expenses.filter { it.date.startsWith(currentMonthPrefix) }.sumOf { it.amount }
+        val nonSettlement = expenses.filter { !it.isSettlement }
+        val totalSpent = nonSettlement.sumOf { it.amount }
+        val thisMonthSpent = nonSettlement.filter { it.date.startsWith(currentMonthPrefix) }.sumOf { it.amount }
         val lastExpenseRow = 4 + displayItemCount
         val totalFormula = if (displayItemCount > 0) "SUM(Expenses!G5:G$lastExpenseRow)" else "0"
 
@@ -408,7 +410,7 @@ object ExpenseExcelExporter {
         })
         r++
 
-        val categoryGroups = expenses.groupBy { it.category }
+        val categoryGroups = nonSettlement.groupBy { it.category }
             .map { (cat, list) -> Triple(cat, list.sumOf { it.amount }, list.size) }
             .sortedByDescending { it.second }
         val catStartRow = r

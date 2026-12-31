@@ -45,6 +45,9 @@
         <activity
             android:name=".GroupActivityLogActivity"
             android:exported="false" />
+        <activity
+            android:name=".SettleUpActivity"
+            android:exported="false" />
     </application>
 
 </manifest>

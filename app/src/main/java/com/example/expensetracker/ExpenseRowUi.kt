@@ -369,10 +369,27 @@ internal object ExpenseRowUi {
             isClickable = true
             isFocusable = true
         }
-        val badgeColor = categoryColor(first.category)
+        val isSettlementRow = first.isSettlement
+        val badgeColor = if (isSettlementRow) green else categoryColor(first.category)
         val subcategory = items.firstNotNullOfOrNull { it.subcategory?.takeIf { s -> s.isNotBlank() } }
-        val subcategoryItem = ExpenseSubcategories.findItem(first.category, subcategory)
-        if (subcategoryItem != null) {
+        val subcategoryItem = if (isSettlementRow) null else ExpenseSubcategories.findItem(first.category, subcategory)
+        if (isSettlementRow) {
+            val method = first.note.takeIf { it.startsWith("Paid via ") }?.removePrefix("Paid via ")?.trim()
+            if (!method.isNullOrBlank()) {
+                row.addView(ImageView(activity).apply {
+                    setImageDrawable(SettleUpActivity.paymentBadgeDrawable(method))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(activity, 3), dp(activity, 3), dp(activity, 3), dp(activity, 3))
+                }, LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)))
+            } else {
+                row.addView(ImageView(activity).apply {
+                    setImageDrawable(ExpenseSubcategories.iconDrawable("M20,6L9,17L4,12", green))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(activity, 10), dp(activity, 10), dp(activity, 10), dp(activity, 10))
+                    background = rounded(activity, Color.rgb(231, 240, 234), 13)
+                }, LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)))
+            }
+        } else if (subcategoryItem != null) {
             row.addView(ImageView(activity).apply {
                 setImageDrawable(ExpenseSubcategories.iconDrawable(subcategoryItem.pathData, badgeColor))
                 scaleType = ImageView.ScaleType.FIT_CENTER
@@ -394,14 +411,21 @@ internal object ExpenseRowUi {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(activity, 12), 0, dp(activity, 8), 0)
         }
-        val titleText = if (!subcategory.isNullOrBlank()) {
-            "${first.category} · $subcategory"
-        } else {
-            first.category
+        val titleText = when {
+            isSettlementRow -> "Settlement"
+            !subcategory.isNullOrBlank() -> "${first.category} · $subcategory"
+            else -> first.category
         }
-        details.addView(label(activity, titleText, 15f, ink, true))
+        details.addView(label(activity, titleText, 15f, if (isSettlementRow) green else ink, true))
+        if (isSettlementRow) {
+            val fromName = memberNames[first.resolvedPayers.firstOrNull()?.memberId] ?: "Unknown"
+            val toName = memberNames[first.splitShares.firstOrNull()?.memberId] ?: "Unknown"
+            val method = first.note.takeIf { it.startsWith("Paid via ") }?.removePrefix("Paid via ")?.trim()
+            val subtitle = if (!method.isNullOrBlank()) "$fromName → $toName · $method" else "$fromName → $toName"
+            details.addView(label(activity, subtitle, 11.5f, muted, false))
+        }
 
-        if (showMemberTags && memberTags.isNotEmpty()) {
+        if (!isSettlementRow && showMemberTags && memberTags.isNotEmpty()) {
             val tagsContainer = createTagWrapLayout(activity).apply {
                 setPadding(0, dp(activity, 5), 0, 0)
             }
@@ -540,6 +564,34 @@ internal object ExpenseRowUi {
                             }
                             .show()
                     }
+                }
+                .show()
+        } else if (items.first().isSettlement) {
+            val expense = items.first()
+            val fromName = memberNames[expense.resolvedPayers.firstOrNull()?.memberId] ?: "Unknown"
+            val toName = memberNames[expense.splitShares.firstOrNull()?.memberId] ?: "Unknown"
+            val detail = buildString {
+                append("$fromName paid $toName · ₹${formatAmount(expense.amount)}")
+                if (expense.note.isNotBlank()) append("\n${expense.note}")
+                if (!auditDetail.isNullOrBlank()) append("\n$auditDetail")
+            }
+            AlertDialog.Builder(activity)
+                .setCustomTitle(buildDialogHeader(activity, "Settlement", detail))
+                .setItems(arrayOf("Delete settlement")) { _, _ ->
+                    AlertDialog.Builder(activity)
+                        .setMessage("Delete this settlement? Balances will revert.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ ->
+                            repository.deleteExpense(groupId, expense.id) { result ->
+                                if (activity.isFinishing || activity.isDestroyed) return@deleteExpense
+                                result.onSuccess { onChanged() }
+                                    .onFailure { error ->
+                                        Log.w("ExpenseRowUi", "Delete settlement failed", error)
+                                        Toast.makeText(activity, "Couldn't delete settlement.", Toast.LENGTH_LONG).show()
+                                    }
+                            }
+                        }
+                        .show()
                 }
                 .show()
         } else {

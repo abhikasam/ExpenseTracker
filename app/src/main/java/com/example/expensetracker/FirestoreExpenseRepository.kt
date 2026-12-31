@@ -164,6 +164,7 @@ class FirestoreExpenseRepository(context: Context) {
                                 .takeIf { it.isSuccessful }
                                 ?.result
                             val expenseDocs = expenseSnapshot?.documents.orEmpty()
+                                .filter { it.getBoolean(FIELD_EXPENSE_IS_SETTLEMENT) != true }
                             val totalSpent = expenseDocs
                                 .sumOf { it.getDouble(FIELD_EXPENSE_AMOUNT) ?: 0.0 }
                             doc.toExpenseGroup(expenseDocs.size, totalSpent)
@@ -246,7 +247,8 @@ class FirestoreExpenseRepository(context: Context) {
                         editCount = (doc.getLong(FIELD_EXPENSE_EDIT_COUNT) ?: 0L).toInt().coerceAtLeast(0),
                         lastEditChanges = (doc.get(FIELD_EXPENSE_LAST_EDIT_CHANGES) as? List<*>)
                             ?.mapNotNull { (it as? String)?.takeIf { s -> s.isNotBlank() } }
-                            .orEmpty()
+                            .orEmpty(),
+                        isSettlement = doc.getBoolean(FIELD_EXPENSE_IS_SETTLEMENT) ?: false
                     )
                 }.sortedWith(
                     compareByDescending<Expense> { it.date }
@@ -256,6 +258,7 @@ class FirestoreExpenseRepository(context: Context) {
 
                 val contributionsByMember = mutableMapOf<String, Double>()
                 expenses.forEach { expense ->
+                    if (expense.isSettlement) return@forEach
                     expense.resolvedPayers.forEach { payer ->
                         contributionsByMember[payer.memberId] =
                             (contributionsByMember[payer.memberId] ?: 0.0) + payer.amount
@@ -893,6 +896,7 @@ class FirestoreExpenseRepository(context: Context) {
         expenseType: String = EXPENSE_TYPE_INDIVIDUAL,
         splitShares: List<SplitShare> = emptyList(),
         splitPayers: List<SplitShare> = emptyList(),
+        isSettlement: Boolean = false,
         onComplete: (Result<String>) -> Unit
     ) {
         val expenseRef = db.collection(COLLECTION_GROUPS)
@@ -900,27 +904,29 @@ class FirestoreExpenseRepository(context: Context) {
             .collection(COLLECTION_EXPENSES)
             .document()
         val actor = currentActor()
-        expenseRef.set(
-            mapOf(
-                FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
-                FIELD_EXPENSE_PAID_BY_USER_UID to paidByUserUid,
-                FIELD_EXPENSE_AMOUNT to amount,
-                FIELD_EXPENSE_CATEGORY to category,
-                FIELD_EXPENSE_SUBCATEGORY to subcategory,
-                FIELD_EXPENSE_NOTE to note,
-                FIELD_EXPENSE_DATE to date,
-                FIELD_EXPENSE_TYPE to expenseType,
-                FIELD_EXPENSE_SPLIT_SHARES to splitShares.toFirestoreShares(),
-                FIELD_EXPENSE_SPLIT_PAYERS to splitPayers.toFirestoreShares(),
-                FIELD_EXPENSE_CREATED_BY_UID to actor.uid,
-                FIELD_EXPENSE_CREATED_BY_NAME to actor.name,
-                FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
-                FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
-                FIELD_EXPENSE_EDIT_COUNT to 0,
-                FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
-                FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
-            )
+        val payload = mutableMapOf<String, Any?>(
+            FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
+            FIELD_EXPENSE_PAID_BY_USER_UID to paidByUserUid,
+            FIELD_EXPENSE_AMOUNT to amount,
+            FIELD_EXPENSE_CATEGORY to category,
+            FIELD_EXPENSE_SUBCATEGORY to subcategory,
+            FIELD_EXPENSE_NOTE to note,
+            FIELD_EXPENSE_DATE to date,
+            FIELD_EXPENSE_TYPE to expenseType,
+            FIELD_EXPENSE_SPLIT_SHARES to splitShares.toFirestoreShares(),
+            FIELD_EXPENSE_SPLIT_PAYERS to splitPayers.toFirestoreShares(),
+            FIELD_EXPENSE_CREATED_BY_UID to actor.uid,
+            FIELD_EXPENSE_CREATED_BY_NAME to actor.name,
+            FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+            FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+            FIELD_EXPENSE_EDIT_COUNT to 0,
+            FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
+            FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
         )
+        if (isSettlement) {
+            payload[FIELD_EXPENSE_IS_SETTLEMENT] = true
+        }
+        expenseRef.set(payload)
             .addOnSuccessListener { onComplete(Result.success(expenseRef.id)) }
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
@@ -1266,6 +1272,7 @@ class FirestoreExpenseRepository(context: Context) {
         const val FIELD_EXPENSE_UPDATED_BY_NAME = "updatedByName"
         const val FIELD_EXPENSE_EDIT_COUNT = "editCount"
         const val FIELD_EXPENSE_LAST_EDIT_CHANGES = "lastEditChanges"
+        const val FIELD_EXPENSE_IS_SETTLEMENT = "isSettlement"
         const val FIELD_EXPENSE_CREATED_AT = "createdAt"
         const val FIELD_EXPENSE_UPDATED_AT = "updatedAt"
     }

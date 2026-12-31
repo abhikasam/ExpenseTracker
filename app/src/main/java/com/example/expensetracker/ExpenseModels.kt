@@ -77,7 +77,8 @@ data class Expense(
     val updatedByUid: String? = null,
     val updatedByName: String? = null,
     val editCount: Int = 0,
-    val lastEditChanges: List<String> = emptyList()
+    val lastEditChanges: List<String> = emptyList(),
+    val isSettlement: Boolean = false
 ) {
     val wasEdited: Boolean
         get() = editCount > 0 || (updatedAtMillis > 0L && createdAtMillis > 0L && updatedAtMillis - createdAtMillis > 2000L)

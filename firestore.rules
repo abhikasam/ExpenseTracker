@@ -57,6 +57,7 @@ rules_version = '2';
 //   - updatedByName: string | null (optional, 1..80 chars) - display name snapshot of last editor
 //   - editCount: int | null (optional, 0..1000000, non-decreasing) - number of edits after creation
 //   - lastEditChanges: list<string> | null (optional, max 20 entries) - human-readable before -> after diffs of the latest edit
+//   - isSettlement: bool | null (optional) - true for settlement repayments between members or families
 //   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
 //   - updatedAt: timestamp (required) - last update timestamp (server time)
 //
@@ -259,6 +260,7 @@ service cloud.firestore {
           'updatedByName',
           'editCount',
           'lastEditChanges',
+          'isSettlement',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -296,6 +298,7 @@ service cloud.firestore {
           (data.editCount is int && data.editCount >= 0 && data.editCount <= 1000000)) &&
         (!('lastEditChanges' in data) || data.lastEditChanges == null ||
           (data.lastEditChanges is list && data.lastEditChanges.size() <= 20)) &&
+        (!('isSettlement' in data) || data.isSettlement == null || data.isSettlement is bool) &&
         (!('subcategory' in data) || data.subcategory == null ||
           (data.subcategory is string && data.subcategory.size() >= 1 && data.subcategory.size() <= 40)) &&
         data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&

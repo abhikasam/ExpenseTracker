@@ -240,9 +240,10 @@ class CategoryBreakdownActivity : AppCompatActivity() {
     }
 
     private fun updatePeriodTabs() {
+        val nonSettlement = allExpenses.filter { !it.isSettlement }
         val memberFiltered = filterMemberId?.let { id ->
-            allExpenses.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
-        } ?: allExpenses
+            nonSettlement.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
+        } ?: nonSettlement
         filterBar.render(activeFilter, memberFiltered)
         subtitleText.text = listOfNotNull(groupName.ifBlank { null }, activeFilter.displayLabel())
             .joinToString(" · ")
@@ -250,9 +251,10 @@ class CategoryBreakdownActivity : AppCompatActivity() {
 
     private fun renderCharts() {
         chartsContainer.removeAllViews()
+        val nonSettlement = allExpenses.filter { !it.isSettlement }
         val memberFiltered = filterMemberId?.let { id ->
-            allExpenses.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
-        } ?: allExpenses
+            nonSettlement.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
+        } ?: nonSettlement
         if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
             activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&
             ExpenseDateFilter.filterExpenses(memberFiltered, activeFilter).isEmpty()
