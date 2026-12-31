@@ -10,6 +10,8 @@ import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -26,6 +28,8 @@ class AllExpensesActivity : AppCompatActivity() {
         const val EXTRA_GROUP_NAME = "expense_group_name"
     }
 
+    private enum class TypeFilter { ALL, EXPENSES, SETTLEMENTS }
+
     private var groupId: String = ""
     private var groupName: String = ""
     private var currentGroup: ExpenseGroup? = null
@@ -33,7 +37,12 @@ class AllExpensesActivity : AppCompatActivity() {
     private var allMembers: List<GroupMember> = emptyList()
     private var allExpenses: List<Expense> = emptyList()
     private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
+    private var typeFilter: TypeFilter = TypeFilter.ALL
+    private var selectedPaymentMethod: String? = null
+    private val UNSPECIFIED_PAYMENT = "__unspecified__"
     private lateinit var filterBar: ExpenseDateFilter.FilterBarController
+    private lateinit var typeFilterRow: LinearLayout
+    private lateinit var paymentFilterContainer: LinearLayout
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var subtitleText: TextView
     private lateinit var listContainer: LinearLayout
@@ -141,7 +150,23 @@ class AllExpensesActivity : AppCompatActivity() {
             renderTransactions(allMembers, allExpenses)
         }
         filterBar.render(activeFilter)
-        content.addView(filterContainer, margins(bottom = 14))
+        content.addView(filterContainer, margins(bottom = 10))
+
+        typeFilterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        content.addView(typeFilterRow, margins(bottom = 10))
+
+        val paymentScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        paymentFilterContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        paymentScroll.addView(paymentFilterContainer)
+        content.addView(paymentScroll, margins(bottom = 14))
 
         listContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -201,7 +226,22 @@ class AllExpensesActivity : AppCompatActivity() {
             activeFilter = ExpenseDateFilter.Filter()
         }
         filterBar.render(activeFilter, expenses)
-        val filtered = ExpenseDateFilter.filterExpenses(expenses, activeFilter)
+        val dateFiltered = ExpenseDateFilter.filterExpenses(expenses, activeFilter)
+
+        renderTypeFilterChips()
+        val typeFiltered = when (typeFilter) {
+            TypeFilter.ALL -> dateFiltered
+            TypeFilter.EXPENSES -> dateFiltered.filter { !it.isSettlement }
+            TypeFilter.SETTLEMENTS -> dateFiltered.filter { it.isSettlement }
+        }
+
+        renderPaymentFilterChips(typeFiltered)
+        val filtered = when (val pm = selectedPaymentMethod) {
+            null -> typeFiltered
+            UNSPECIFIED_PAYMENT -> typeFiltered.filter { resolvedPaymentMethod(it) == null }
+            else -> typeFiltered.filter { resolvedPaymentMethod(it).equals(pm, ignoreCase = true) }
+        }
+
         val memberNames = buildMap {
             members.forEach { member ->
                 put(member.id, ExpenseRowUi.displayMemberName(currentGroup, member))
@@ -219,13 +259,19 @@ class AllExpensesActivity : AppCompatActivity() {
 
         listContainer.removeAllViews()
         if (displayItems.isEmpty()) {
+            val isSubFiltered = typeFilter != TypeFilter.ALL || selectedPaymentMethod != null
             val empty = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(dp(17), dp(22), dp(17), dp(22))
                 background = rounded(Color.WHITE, 20, line)
-                addView(label("Nothing here yet", 16f, ink, true))
-                addView(label("Your saved expenses will appear here.", 13f, muted, false).apply {
+                addView(label(if (isSubFiltered) "No matching transactions" else "Nothing here yet", 16f, ink, true))
+                addView(label(
+                    if (isSubFiltered) "Try changing the type or payment method filter."
+                    else "Your saved expenses will appear here.",
+                    13f, muted, false
+                ).apply {
+                    gravity = Gravity.CENTER
                     setPadding(0, dp(5), 0, 0)
                 })
             }
@@ -251,7 +297,11 @@ class AllExpensesActivity : AppCompatActivity() {
                     if (parsed != null) monthLabelFormat.format(parsed) else monthKey
                 }.getOrDefault(monthKey)
                 val monthTotal = monthItems.sumOf { items ->
-                    items.filter { !it.isSettlement }.sumOf { it.amount }
+                    if (typeFilter == TypeFilter.SETTLEMENTS) {
+                        items.filter { it.isSettlement }.sumOf { it.amount }
+                    } else {
+                        items.filter { !it.isSettlement }.sumOf { it.amount }
+                    }
                 }
 
                 val sectionHeader = LinearLayout(this).apply {
@@ -296,6 +346,127 @@ class AllExpensesActivity : AppCompatActivity() {
                     listContainer.addView(row, margins(bottom = 9))
                 }
             }
+        }
+    }
+
+    private fun resolvedPaymentMethod(expense: Expense): String? =
+        expense.paymentMethod?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (expense.isSettlement && expense.note.startsWith("Paid via ")) {
+                expense.note.removePrefix("Paid via ").trim().takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+
+    private fun renderTypeFilterChips() {
+        typeFilterRow.removeAllViews()
+        val options = listOf(
+            TypeFilter.ALL to "All",
+            TypeFilter.EXPENSES to "Expenses",
+            TypeFilter.SETTLEMENTS to "Settlements"
+        )
+        options.forEachIndexed { idx, (mode, title) ->
+            val selected = mode == typeFilter
+            val chip = TextView(this).apply {
+                text = title
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (selected) Color.WHITE else ink)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                background = rounded(
+                    if (selected) green else Color.WHITE,
+                    18,
+                    if (selected) null else line
+                )
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (typeFilter != mode) {
+                        typeFilter = mode
+                        renderTransactions(allMembers, allExpenses)
+                    }
+                }
+            }
+            typeFilterRow.addView(
+                chip,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = if (idx == options.lastIndex) 0 else dp(8)
+                }
+            )
+        }
+    }
+
+    private fun renderPaymentFilterChips(items: List<Expense>) {
+        paymentFilterContainer.removeAllViews()
+        val presentMethods = linkedSetOf<String>()
+        var hasUnspecified = false
+        items.forEach { exp ->
+            val pm = resolvedPaymentMethod(exp)
+            if (pm != null) presentMethods.add(pm) else hasUnspecified = true
+        }
+        val knownOrder = SettleUpActivity.PAYMENT_METHODS
+        val orderedMethods = buildList {
+            knownOrder.forEach { k ->
+                if (presentMethods.any { it.equals(k, ignoreCase = true) }) add(k)
+            }
+            presentMethods.forEach { pm ->
+                if (none { it.equals(pm, ignoreCase = true) }) add(pm)
+            }
+            val current = selectedPaymentMethod
+            if (current != null && current != UNSPECIFIED_PAYMENT && none { it.equals(current, ignoreCase = true) }) {
+                add(current)
+            }
+        }
+
+        fun addChip(value: String?, title: String, showBadge: Boolean) {
+            val selected = if (value == null) selectedPaymentMethod == null
+            else selectedPaymentMethod.equals(value, ignoreCase = true)
+            val chipRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(
+                    dp(if (showBadge) 6 else 12),
+                    dp(5),
+                    dp(12),
+                    dp(5)
+                )
+                background = GradientDrawable().apply {
+                    setColor(if (selected) Color.rgb(231, 240, 234) else Color.WHITE)
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(if (selected) 2 else 1), if (selected) green else line)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    selectedPaymentMethod = if (selected && value != null) null else value
+                    renderTransactions(allMembers, allExpenses)
+                }
+            }
+            if (showBadge && value != null && value != UNSPECIFIED_PAYMENT) {
+                chipRow.addView(
+                    ImageView(this).apply {
+                        setImageDrawable(SettleUpActivity.paymentBadgeDrawable(value))
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    },
+                    LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) }
+                )
+            }
+            chipRow.addView(label(title, 12f, if (selected) green else ink, true))
+            paymentFilterContainer.addView(
+                chipRow,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(7) }
+            )
+        }
+
+        addChip(null, "All payments", false)
+        orderedMethods.forEach { method -> addChip(method, method, true) }
+        if (hasUnspecified || selectedPaymentMethod == UNSPECIFIED_PAYMENT) {
+            addChip(UNSPECIFIED_PAYMENT, "No method", false)
         }
     }
 

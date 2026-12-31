@@ -1,25 +1,19 @@
 /**
- * Free automatic invitation mailer for Expense Tracker (no Firebase Blaze plan needed).
+ * Free automatic invitation mailer for Expense Tracker (Brevo HTTP API, no Firebase Blaze plan needed).
  *
  * Setup:
- * 1. Go to https://script.google.com (ideally signed in as tracker4expense@gmail.com)
- *    and open/create your project.
+ * 1. Go to https://script.google.com and open your existing InviteMailer project.
  * 2. Paste this entire file into Code.gs and save.
- * 3. Go to Project Settings (gear icon) -> Script Properties -> Add script properties:
- *      - FIREBASE_WEB_API_KEY: Your Firebase Web API key ("current_key" in app/google-services.json
- *                              or Firebase Console -> Project Settings -> General -> Web API Key).
- *      - FROM_EMAIL (optional): Defaults to "tracker4expense@gmail.com".
- *                               To send from this address when deploying from another Google account,
- *                               add & verify it under Gmail -> Settings -> Accounts and Import -> Send mail as.
- * 4. Click Deploy -> Manage deployments -> Edit (pencil) -> Version: "New version" -> Deploy
- *    (or New deployment -> Web app, Execute as: Me, Who has access: Anyone).
- * 5. Re-authorize Gmail permissions when prompted (uses your Gmail quota, ~100 emails/day free).
- * 6. If you created a new deployment URL, paste it into app/src/main/res/values/strings.xml
- *    as `invite_mailer_url`, then rebuild and install your release APK.
+ * 3. Go to Project Settings (gear icon) -> Script Properties -> ensure these properties exist:
+ *      - FIREBASE_WEB_API_KEY : Your Firebase Web API key ("current_key" in app/google-services.json)
+ *      - BREVO_API_KEY        : Your Brevo transactional API key ("xkeysib-...")
+ *      - BREVO_SENDER_EMAIL   : Verified sender email in Brevo
+ *      - BREVO_SENDER_NAME    : Expense Tracker (optional)
+ * 4. Click Deploy -> Manage deployments -> Edit (pencil) -> Version: "New version" -> Deploy.
+ *    (Keeps the same invite_mailer_url and "Anyone" access — no app rebuild needed!)
  */
 
 const MAX_INVITES_PER_USER_PER_HOUR = 20;
-const DEFAULT_FROM_EMAIL = "tracker4expense@gmail.com";
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function doPost(e) {
@@ -56,44 +50,92 @@ function doPost(e) {
       return jsonResponse({ ok: false, error: "Too many invites sent this hour. Try again later." });
     }
 
-    const inviterEmail = sender.email || "a group member";
-    const inviterName = sender.displayName || inviterEmail;
-    const subject = `You're invited to join ${groupName}`;
-    const textBody =
-      `Hello ${nickname},\n\n` +
-      `${inviterName} (${inviterEmail}) invited you to join the ${groupName} expense group in Expense Tracker.\n\n` +
-      `Sign in to Expense Tracker with this email address (${to}) to get started.`;
-
-    const options = { name: "Expense Tracker" };
-    if (sender.email) {
-      options.replyTo = sender.email;
-    }
-
-    const desiredFrom = (
-      PropertiesService.getScriptProperties().getProperty("FROM_EMAIL") || DEFAULT_FROM_EMAIL
-    ).trim().toLowerCase();
-    const ownerEmail = (Session.getEffectiveUser().getEmail() || "").trim().toLowerCase();
-    const aliases = GmailApp.getAliases().map((a) => String(a).trim().toLowerCase());
-
-    if (desiredFrom && desiredFrom !== ownerEmail) {
-      if (aliases.indexOf(desiredFrom) !== -1) {
-        options.from = desiredFrom;
-      } else {
-        console.warn(
-          `FROM_EMAIL "${desiredFrom}" is not a verified alias for "${ownerEmail}". ` +
-          `Add it under Gmail Settings -> Accounts and Import -> Send mail as, ` +
-          `or deploy this script directly from "${desiredFrom}".`
-        );
-      }
-    }
-
-    GmailApp.sendEmail(to, subject, textBody, options);
+    sendInviteViaBrevo({
+      to,
+      nickname,
+      groupName,
+      inviterEmail: sender.email || "a group member",
+      inviterName: sender.displayName || sender.email || "a group member",
+      replyToEmail: sender.email || "",
+    });
 
     return jsonResponse({ ok: true });
   } catch (err) {
     console.error("Invite email error:", err);
     return jsonResponse({ ok: false, error: "Couldn't send the invitation email." });
   }
+}
+
+function sendInviteViaBrevo(params) {
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = (props.getProperty("BREVO_API_KEY") || "").trim();
+  const senderEmail = (props.getProperty("BREVO_SENDER_EMAIL") || "").trim();
+  const senderName = (props.getProperty("BREVO_SENDER_NAME") || "Expense Tracker").trim();
+
+  if (!apiKey || !senderEmail) {
+    throw new Error("Missing BREVO_API_KEY or BREVO_SENDER_EMAIL script property.");
+  }
+
+  const subject = `You're invited to join ${params.groupName}`;
+  const textContent =
+    `Hello ${params.nickname},\n\n` +
+    `${params.inviterName} (${params.inviterEmail}) invited you to join the ${params.groupName} expense group in Expense Tracker.\n\n` +
+    `Sign in to Expense Tracker with this email address (${params.to}) using Google or a 6-digit email code to get started.`;
+
+  const safeNickname = escapeHtml(params.nickname);
+  const safeInviterName = escapeHtml(params.inviterName);
+  const safeInviterEmail = escapeHtml(params.inviterEmail);
+  const safeGroupName = escapeHtml(params.groupName);
+  const safeTo = escapeHtml(params.to);
+
+  const htmlContent =
+    `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5ebe7;border-radius:14px;">` +
+    `<p style="font-size:12px;letter-spacing:1.2px;color:#6f7e78;font-weight:bold;margin:0 0 8px;">EXPENSE TRACKER</p>` +
+    `<h2 style="color:#202f2b;margin:0 0 12px;">You're invited to join ${safeGroupName}</h2>` +
+    `<p style="color:#202f2b;font-size:14px;line-height:1.5;margin:0 0 12px;">Hello ${safeNickname},</p>` +
+    `<p style="color:#202f2b;font-size:14px;line-height:1.5;margin:0 0 16px;">` +
+    `<strong>${safeInviterName}</strong> (${safeInviterEmail}) invited you to join the ` +
+    `<strong>${safeGroupName}</strong> expense group in Expense Tracker.</p>` +
+    `<p style="color:#6f7e78;font-size:13px;line-height:1.5;margin:0;">` +
+    `Open Expense Tracker and sign in with <strong>${safeTo}</strong> (using Google or a 6-digit email code) to get started.</p>` +
+    `</div>`;
+
+  const payload = {
+    sender: { name: senderName, email: senderEmail },
+    to: [{ email: params.to, name: params.nickname }],
+    subject,
+    textContent,
+    htmlContent,
+  };
+  if (params.replyToEmail) {
+    payload.replyTo = { email: params.replyToEmail, name: params.inviterName };
+  }
+
+  const response = UrlFetchApp.fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "post",
+    contentType: "application/json",
+    headers: {
+      "api-key": apiKey,
+      Accept: "application/json",
+    },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true,
+  });
+
+  const code = response.getResponseCode();
+  if (code < 200 || code >= 300) {
+    console.error("Brevo invite API error:", code, response.getContentText());
+    throw new Error(`Brevo returned HTTP ${code}`);
+  }
+}
+
+function escapeHtml(text) {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function verifyFirebaseIdToken(idToken) {

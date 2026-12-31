@@ -64,6 +64,8 @@ class AddExpenseActivity : AppCompatActivity() {
     private var availableMembers: List<GroupMember> = emptyList()
     private var selectedDateTime: Calendar = ExpenseDateTime.now()
     private var selectedSubcategory: String? = null
+    private var selectedPaymentMethod: String? = null
+    private lateinit var customPaymentMethodInput: EditText
     private var selectedType: EntryType = EntryType.INDIVIDUAL
     private var sharedMode: SharedInputMode = SharedInputMode.AMOUNT
     private var payerMode: PayerInputMode = PayerInputMode.BY_MEMBER
@@ -260,23 +262,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 } else {
                     emptyList()
                 }
-                if (details.group.isMultiFamily && familyBuckets.isNotEmpty()) {
-                    if (isEditSingleMode && editingExpense != null) {
-                        val payersByMember = editingExpense!!.resolvedPayers
-                            .groupBy { it.memberId }
-                            .mapValues { it.value.sumOf { p -> p.amount } }
-                        val allEqualPerFamily = payersByMember.isNotEmpty() && familyBuckets.all { bucket ->
-                            val amts = bucket.members.map { payersByMember[it.id] ?: 0.0 }
-                            val active = amts.count { it > 0.009 }
-                            active == 0 || (active == bucket.members.size && (amts.max() - amts.min()) <= 0.02)
-                        }
-                        payerMode = if (allEqualPerFamily) PayerInputMode.BY_FAMILY else PayerInputMode.BY_MEMBER
-                    } else if (!isEditSharedMode) {
-                        payerMode = PayerInputMode.BY_FAMILY
-                    }
-                } else {
-                    payerMode = PayerInputMode.BY_MEMBER
-                }
+                payerMode = PayerInputMode.BY_MEMBER
 
                 if (availableMembers.isEmpty()) {
                     Toast.makeText(this, "Add a person to this group first.", Toast.LENGTH_LONG).show()
@@ -481,6 +467,66 @@ class AddExpenseActivity : AppCompatActivity() {
             label("Tap to select a previous date or time.", 11f, muted, false),
             margins(bottom = 12)
         )
+
+        val existingPaymentMethod = initialRef?.paymentMethod?.trim()?.takeIf { it.isNotBlank() }
+        val knownPaymentMethods = SettleUpActivity.PAYMENT_METHODS
+        val preselectedCustomMethod = if (existingPaymentMethod != null && knownPaymentMethods.none { it.equals(existingPaymentMethod, ignoreCase = true) }) {
+            selectedPaymentMethod = "Other"
+            existingPaymentMethod
+        } else {
+            selectedPaymentMethod = knownPaymentMethods.firstOrNull { it.equals(existingPaymentMethod, ignoreCase = true) }
+            null
+        }
+        formCard.addView(label("Payment method (optional)", 12f, muted, true), margins(bottom = 6))
+        val paymentWrap = createTagWrapLayout(dp(7), dp(7))
+        val paymentChipViews = linkedMapOf<String, Pair<LinearLayout, TextView>>()
+        customPaymentMethodInput = input(
+            "Enter payment method (optional)",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        ).apply {
+            visibility = if (selectedPaymentMethod == "Other") View.VISIBLE else View.GONE
+            preselectedCustomMethod?.let { setText(it) }
+        }
+        fun refreshPaymentChips() {
+            paymentChipViews.forEach { (method, views) ->
+                val (chipRow, textLabel) = views
+                val selected = method == selectedPaymentMethod
+                textLabel.setTextColor(if (selected) green else ink)
+                chipRow.background = GradientDrawable().apply {
+                    setColor(if (selected) Color.rgb(231, 240, 234) else Color.rgb(247, 249, 247))
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(if (selected) 2 else 1), if (selected) green else line)
+                }
+            }
+            customPaymentMethodInput.visibility = if (selectedPaymentMethod == "Other") View.VISIBLE else View.GONE
+        }
+        knownPaymentMethods.forEach { method ->
+            val chipRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(5), dp(4), dp(10), dp(4))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    selectedPaymentMethod = if (selectedPaymentMethod == method) null else method
+                    refreshPaymentChips()
+                }
+            }
+            chipRow.addView(
+                ImageView(this).apply {
+                    setImageDrawable(SettleUpActivity.paymentBadgeDrawable(method))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(6) }
+            )
+            val textLabel = label(method, 12f, ink, true)
+            chipRow.addView(textLabel)
+            paymentChipViews[method] = chipRow to textLabel
+            paymentWrap.addView(chipRow)
+        }
+        formCard.addView(paymentWrap, margins(bottom = 6))
+        formCard.addView(customPaymentMethodInput, margins(bottom = 12))
+        refreshPaymentChips()
 
         typeToggleContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -867,21 +913,8 @@ class AddExpenseActivity : AppCompatActivity() {
         )
         cardView.addView(headerRow, margins(bottom = 8))
 
-        if (isMultiFamilyPayerUi()) {
-            val payerToggle = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(dp(3), dp(3), dp(3), dp(3))
-                background = rounded(Color.rgb(239, 243, 240), 12)
-            }
-            payerByFamilyModeBtn = segmentTab("By family") { switchPayerMode(PayerInputMode.BY_FAMILY) }
-            payerByMemberModeBtn = segmentTab("By member") { switchPayerMode(PayerInputMode.BY_MEMBER) }
-            payerToggle.addView(payerByFamilyModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            payerToggle.addView(payerByMemberModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            cardView.addView(payerToggle, margins(bottom = 8))
-        } else {
-            payerByFamilyModeBtn = null
-            payerByMemberModeBtn = null
-        }
+        payerByFamilyModeBtn = null
+        payerByMemberModeBtn = null
 
         splitPayersHintText = label("Tap + to add more payers (amounts must match total).", 12f, muted, false)
         cardView.addView(splitPayersHintText, margins(bottom = 14))
@@ -2125,6 +2158,7 @@ class AddExpenseActivity : AppCompatActivity() {
         val category = categoryInput.selectedItem.toString()
         val note = noteInput.text.toString().trim()
         val dateStr = ExpenseDateTime.formatForStorage(selectedDateTime)
+        val paymentMethodValue = resolveSelectedPaymentMethod()
         val successMsg = if (isEditMode) "Expense updated" else "Expense added"
         saveButton.isEnabled = false
 
@@ -2150,7 +2184,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     newType = expenseType,
                     newPayers = effectiveNewPayers,
                     newShares = splitShares,
-                    rawMemberNames = rawMemberNames
+                    rawMemberNames = rawMemberNames,
+                    newPaymentMethod = paymentMethodValue
                 )
                 repository.replaceSplitWithExpense(
                     groupId = groupId,
@@ -2165,6 +2200,7 @@ class AddExpenseActivity : AppCompatActivity() {
                     expenseType = expenseType,
                     splitShares = splitShares,
                     splitPayers = splitPayers,
+                    paymentMethod = paymentMethodValue,
                     editChanges = editChanges
                 ) { result ->
                     if (isFinishing || isDestroyed) return@replaceSplitWithExpense
@@ -2189,7 +2225,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     newType = expenseType,
                     newPayers = effectiveNewPayers,
                     newShares = splitShares,
-                    rawMemberNames = rawMemberNames
+                    rawMemberNames = rawMemberNames,
+                    newPaymentMethod = paymentMethodValue
                 )
                 repository.updateExpense(
                     expense = existing.copy(
@@ -2202,7 +2239,8 @@ class AddExpenseActivity : AppCompatActivity() {
                         subcategory = selectedSubcategory,
                         expenseType = expenseType,
                         splitShares = splitShares,
-                        splitPayers = splitPayers
+                        splitPayers = splitPayers,
+                        paymentMethod = paymentMethodValue
                     ),
                     editChanges = editChanges
                 ) { result ->
@@ -2229,7 +2267,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     subcategory = selectedSubcategory,
                     expenseType = expenseType,
                     splitShares = splitShares,
-                    splitPayers = splitPayers
+                    splitPayers = splitPayers,
+                    paymentMethod = paymentMethodValue
                 ) { result ->
                     if (isFinishing || isDestroyed) return@addExpense
                     result.onSuccess {
@@ -2327,6 +2366,7 @@ class AddExpenseActivity : AppCompatActivity() {
         val category = categoryInput.selectedItem.toString()
         val note = noteInput.text.toString().trim()
         val dateStr = ExpenseDateTime.formatForStorage(selectedDateTime)
+        val paymentMethodValue = resolveSelectedPaymentMethod()
         saveButton.isEnabled = false
 
         val rawMemberNames = buildMap {
@@ -2348,7 +2388,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     newType = EXPENSE_TYPE_SHARED,
                     newPayers = newSharedPayers,
                     newShares = emptyList(),
-                    rawMemberNames = rawMemberNames
+                    rawMemberNames = rawMemberNames,
+                    newPaymentMethod = paymentMethodValue
                 )
                 repository.updateSplitExpenses(
                     groupId = groupId,
@@ -2359,6 +2400,7 @@ class AddExpenseActivity : AppCompatActivity() {
                     note = note,
                     date = dateStr,
                     subcategory = selectedSubcategory,
+                    paymentMethod = paymentMethodValue,
                     editChanges = editChanges
                 ) { result ->
                     if (isFinishing || isDestroyed) return@updateSplitExpenses
@@ -2383,7 +2425,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     newType = EXPENSE_TYPE_SHARED,
                     newPayers = newSharedPayers,
                     newShares = emptyList(),
-                    rawMemberNames = rawMemberNames
+                    rawMemberNames = rawMemberNames,
+                    newPaymentMethod = paymentMethodValue
                 )
                 repository.updateSplitExpenses(
                     groupId = groupId,
@@ -2394,6 +2437,7 @@ class AddExpenseActivity : AppCompatActivity() {
                     note = note,
                     date = dateStr,
                     subcategory = selectedSubcategory,
+                    paymentMethod = paymentMethodValue,
                     editChanges = editChanges
                 ) { result ->
                     if (isFinishing || isDestroyed) return@updateSplitExpenses
@@ -2414,7 +2458,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     category = category,
                     note = note,
                     date = dateStr,
-                    subcategory = selectedSubcategory
+                    subcategory = selectedSubcategory,
+                    paymentMethod = paymentMethodValue
                 ) { result ->
                     if (isFinishing || isDestroyed) return@addSplitExpenses
                     result.onSuccess {
@@ -2426,6 +2471,66 @@ class AddExpenseActivity : AppCompatActivity() {
                         Toast.makeText(this, "Couldn't save shared expense to Firestore.", Toast.LENGTH_LONG).show()
                     }
                 }
+            }
+        }
+    }
+
+    private fun resolveSelectedPaymentMethod(): String? = when (val m = selectedPaymentMethod) {
+        null -> null
+        "Other" -> customPaymentMethodInput.text.toString().trim().take(40).ifBlank { "Other" }
+        else -> m
+    }
+
+    private fun createTagWrapLayout(hGap: Int, vGap: Int): ViewGroup = object : ViewGroup(this) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val maxWidth = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+            var lineW = 0
+            var lineH = 0
+            var totalH = paddingTop + paddingBottom
+            var maxW = 0
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                measureChild(child, widthMeasureSpec, heightMeasureSpec)
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                if (lineW > 0 && maxWidth > 0 && lineW + hGap + cw > maxWidth) {
+                    maxW = maxOf(maxW, lineW)
+                    totalH += lineH + vGap
+                    lineW = cw
+                    lineH = ch
+                } else {
+                    if (lineW > 0) lineW += hGap
+                    lineW += cw
+                    lineH = maxOf(lineH, ch)
+                }
+            }
+            if (childCount > 0) {
+                maxW = maxOf(maxW, lineW)
+                totalH += lineH
+            }
+            setMeasuredDimension(
+                resolveSize(maxW + paddingLeft + paddingRight, widthMeasureSpec),
+                resolveSize(totalH, heightMeasureSpec)
+            )
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val maxWidth = r - l - paddingLeft - paddingRight
+            var x = paddingLeft
+            var y = paddingTop
+            var lineH = 0
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                if (x > paddingLeft && maxWidth > 0 && x - paddingLeft + cw > maxWidth) {
+                    x = paddingLeft
+                    y += lineH + vGap
+                    lineH = 0
+                }
+                child.layout(x, y, x + cw, y + ch)
+                x += cw + hGap
+                lineH = maxOf(lineH, ch)
             }
         }
     }

@@ -42,6 +42,7 @@ data class GroupMember(
     val family: String? = null,
     val splitRatio: Double = 1.0,
     val includeInFamilySplit: Boolean = true,
+    val hasOwnerNickname: Boolean = false,
     val contribution: Double,
     val userUid: String? = null,
     val createdAtMillis: Long = 0L
@@ -78,7 +79,8 @@ data class Expense(
     val updatedByName: String? = null,
     val editCount: Int = 0,
     val lastEditChanges: List<String> = emptyList(),
-    val isSettlement: Boolean = false
+    val isSettlement: Boolean = false,
+    val paymentMethod: String? = null
 ) {
     val wasEdited: Boolean
         get() = editCount > 0 || (updatedAtMillis > 0L && createdAtMillis > 0L && updatedAtMillis - createdAtMillis > 2000L)

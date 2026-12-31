@@ -4,6 +4,12 @@ rules_version = '2';
 // Assumed Data Model
 // ===============================================================
 //
+// Collection: users
+// Document ID: Firebase Auth UID
+// Fields:
+//   - displayName: string (required, 1..80 chars) - user's self-chosen sign-in display name (no email/phone stored)
+//   - updatedAt: timestamp (required) - last update timestamp (server time)
+//
 // Collection: groups
 // Document ID: auto-generated for shared groups, or "personal_<ownerUid>" for personal groups
 // Fields:
@@ -33,6 +39,8 @@ rules_version = '2';
 //   - familyId: string | null (optional, 1..128 chars) - ID of family doc in groups/{groupId}/families
 //   - family: string | null (optional, 1..60 chars) - family / sub-group name for multi-family groups
 //   - splitRatio: number | null (optional, > 0 and <= 1000) - legacy share ratio for multi-family groups
+//   - includeInFamilySplit: bool | null (optional) - whether included in within-family 1:1 split
+//   - hasOwnerNickname: bool | null (optional) - true when group owner set a group-specific short name
 //   - userUid: string | null (optional, <= 128 chars) - Firebase Auth UID linked to this member
 //   - isActive: bool (required) - false when soft-removed (past expenses remain attributed)
 //   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
@@ -58,6 +66,7 @@ rules_version = '2';
 //   - editCount: int | null (optional, 0..1000000, non-decreasing) - number of edits after creation
 //   - lastEditChanges: list<string> | null (optional, max 20 entries) - human-readable before -> after diffs of the latest edit
 //   - isSettlement: bool | null (optional) - true for settlement repayments between members or families
+//   - paymentMethod: string | null (optional, 1..40 chars) - how the expense was paid (e.g. PhonePe, GPay, Cash)
 //   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
 //   - updatedAt: timestamp (required) - last update timestamp (server time)
 //
@@ -183,6 +192,13 @@ service cloud.firestore {
             (data.isPersonal == false || data.activityViewerEmails.size() == 0)));
     }
 
+    function isValidUserProfile(data) {
+      return hasOnlyAllowedFields(['displayName', 'updatedAt']) &&
+        hasRequiredFields(['displayName', 'updatedAt']) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidFamily(data) {
       return hasOnlyAllowedFields(['name', 'nameLower', 'customRatio', 'createdAt']) &&
         hasRequiredFields(['name', 'nameLower', 'createdAt']) &&
@@ -195,7 +211,7 @@ service cloud.firestore {
     }
 
     function isValidMember(data) {
-      return hasOnlyAllowedFields(['name', 'nameLower', 'email', 'phone', 'familyId', 'family', 'splitRatio', 'includeInFamilySplit', 'userUid', 'isActive', 'createdAt']) &&
+      return hasOnlyAllowedFields(['name', 'nameLower', 'email', 'phone', 'familyId', 'family', 'splitRatio', 'includeInFamilySplit', 'hasOwnerNickname', 'userUid', 'isActive', 'createdAt']) &&
         hasRequiredFields(['name', 'nameLower', 'isActive', 'createdAt']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 80 &&
@@ -211,6 +227,8 @@ service cloud.firestore {
           (data.splitRatio is number && data.splitRatio > 0 && data.splitRatio <= 1000)) &&
         (!('includeInFamilySplit' in data) || data.includeInFamilySplit == null ||
           data.includeInFamilySplit is bool) &&
+        (!('hasOwnerNickname' in data) || data.hasOwnerNickname == null ||
+          data.hasOwnerNickname is bool) &&
         (!('userUid' in data) || data.userUid == null ||
           (data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128)) &&
         data.isActive is bool &&
@@ -261,6 +279,7 @@ service cloud.firestore {
           'editCount',
           'lastEditChanges',
           'isSettlement',
+          'paymentMethod',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -299,6 +318,8 @@ service cloud.firestore {
         (!('lastEditChanges' in data) || data.lastEditChanges == null ||
           (data.lastEditChanges is list && data.lastEditChanges.size() <= 20)) &&
         (!('isSettlement' in data) || data.isSettlement == null || data.isSettlement is bool) &&
+        (!('paymentMethod' in data) || data.paymentMethod == null ||
+          (data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 40)) &&
         (!('subcategory' in data) || data.subcategory == null ||
           (data.subcategory is string && data.subcategory.size() >= 1 && data.subcategory.size() <= 40)) &&
         data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
@@ -312,6 +333,15 @@ service cloud.firestore {
     // ===============================================================
     // Collections
     // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isVerifiedUser();
+      allow create, update: if isVerifiedUser() &&
+        request.auth.uid == userId &&
+        isValidUserProfile(request.resource.data) &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
 
     match /groups/{groupId} {
       // Allow checking existence of the user's own personal group doc before first create.

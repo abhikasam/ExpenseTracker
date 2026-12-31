@@ -42,7 +42,6 @@ class MemberDetailsActivity : AppCompatActivity() {
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var titleText: TextView
     private lateinit var subtitleText: TextView
-    private lateinit var editIconButton: ImageView
     private lateinit var deleteIconButton: ImageView
     private lateinit var summaryTotalText: TextView
     private lateinit var summaryMetaText: TextView
@@ -180,22 +179,6 @@ class MemberDetailsActivity : AppCompatActivity() {
             }
         )
 
-        editIconButton = iconButton(
-            pathData = "M16.5,3.5A2.12,2.12 0 0,1 19.5,6.5L7,19L3,20L4,16ZM15,5L19,9",
-            tintColor = green,
-            bgColor = Color.rgb(231, 240, 234),
-            strokeColor = null,
-            description = "Edit person's name"
-        ) {
-            currentMember?.let { showEditMemberDialog(it) }
-        }
-        topRow.addView(
-            editIconButton,
-            LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-                marginEnd = dp(8)
-            }
-        )
-
         deleteIconButton = iconButton(
             pathData = "M4,7H20M9,7V4H15V7M6,7L7,20A1.5,1.5 0 0,0 8.5,21.5H15.5A1.5,1.5 0 0,0 17,20L18,7M10,11V17M14,11V17",
             tintColor = red,
@@ -302,8 +285,6 @@ class MemberDetailsActivity : AppCompatActivity() {
             member.email?.takeIf { it.isNotBlank() && !isPersonal }
                 ?: member.phone?.takeIf { it.isNotBlank() && !isPersonal }
         ).joinToString(" · ")
-
-        editIconButton.visibility = if (canManageMembers) View.VISIBLE else View.GONE
 
         val memberNames = buildMap {
             members.forEach { m ->

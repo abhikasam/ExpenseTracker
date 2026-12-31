@@ -1,8 +1,27 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     id("com.google.gms.google-services")
 }
+
+val versionPropsFile = file("version.properties")
+val versionProps = Properties().apply {
+    if (versionPropsFile.exists()) {
+        versionPropsFile.inputStream().use { load(it) }
+    }
+}
+val isReleaseBuild = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
+var currentVersionCode = (versionProps.getProperty("versionCode")?.toIntOrNull() ?: 2).coerceAtLeast(2)
+if (isReleaseBuild) {
+    currentVersionCode += 1
+    versionProps.setProperty("versionCode", currentVersionCode.toString())
+    versionPropsFile.outputStream().use { versionProps.store(it, null) }
+}
+val currentVersionName = "2.${currentVersionCode - 2}"
 
 android {
     namespace = "com.example.expensetracker"
@@ -12,8 +31,8 @@ android {
         applicationId = "com.example.expensetracker"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = currentVersionCode
+        versionName = currentVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

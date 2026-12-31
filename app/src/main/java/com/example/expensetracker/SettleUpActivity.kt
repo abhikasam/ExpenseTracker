@@ -46,6 +46,20 @@ class SettleUpActivity : AppCompatActivity() {
         const val EXTRA_FROM_OTHER_FAMILIES = "from_other_families"
         const val EXTRA_TO_OTHER_FAMILIES = "to_other_families"
 
+        internal val PAYMENT_METHODS = listOf(
+            "PhonePe",
+            "GPay",
+            "CRED",
+            "Amazon Pay",
+            "Paytm",
+            "BHIM UPI",
+            "Net Banking",
+            "Bank Transfer",
+            "Credit Card",
+            "Cash",
+            "Other"
+        )
+
         internal fun paymentBadgeDrawable(method: String): Drawable = object : Drawable() {
             private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
             private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -183,6 +197,16 @@ class SettleUpActivity : AppCompatActivity() {
                         }
                         canvas.drawPath(arrows, strokePaint)
                     }
+                    normalized.contains("credit") || normalized.contains("card") -> {
+                        fillPaint.color = Color.rgb(63, 81, 133)
+                        canvas.drawCircle(cx, cy, r, fillPaint)
+                        strokePaint.color = Color.WHITE
+                        strokePaint.strokeWidth = size * 0.06f
+                        val cardRect = RectF(cx - size * 0.24f, cy - size * 0.16f, cx + size * 0.24f, cy + size * 0.16f)
+                        canvas.drawRoundRect(cardRect, size * 0.05f, size * 0.05f, strokePaint)
+                        canvas.drawLine(cx - size * 0.24f, cy - size * 0.04f, cx + size * 0.24f, cy - size * 0.04f, strokePaint)
+                        canvas.drawLine(cx - size * 0.14f, cy + size * 0.07f, cx - size * 0.02f, cy + size * 0.07f, strokePaint)
+                    }
                     normalized.contains("cash") -> {
                         fillPaint.color = Color.rgb(46, 125, 50)
                         canvas.drawCircle(cx, cy, r, fillPaint)
@@ -251,19 +275,6 @@ class SettleUpActivity : AppCompatActivity() {
     private var selectedPaymentMethod: String? = "PhonePe"
     private var fromOptions: List<TargetOption> = emptyList()
     private var toOptions: List<TargetOption> = emptyList()
-
-    private val paymentMethods = listOf(
-        "PhonePe",
-        "GPay",
-        "CRED",
-        "Amazon Pay",
-        "Paytm",
-        "BHIM UPI",
-        "Net Banking",
-        "Bank Transfer",
-        "Cash",
-        "Other"
-    )
 
     private lateinit var content: LinearLayout
     private lateinit var amountInput: EditText
@@ -599,7 +610,7 @@ class SettleUpActivity : AppCompatActivity() {
             }
             customMethodInput.visibility = if (selectedPaymentMethod == "Other") View.VISIBLE else View.GONE
         }
-        paymentMethods.forEach { method ->
+        PAYMENT_METHODS.forEach { method ->
             val chipRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL

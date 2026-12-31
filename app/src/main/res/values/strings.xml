@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">Expense Tracker</string>
     <!-- Paste your deployed Google Apps Script Web App URL (https://script.google.com/macros/s/.../exec) -->
-    <string name="invite_mailer_url" translatable="false">https://script.google.com/macros/s/AKfycbxbUaVsxt3d86UxJF2dHUZF3ioi7DDU9VSXvkxbGKlbuUAwZffV_b5onEI8-Q47TVC-VQ/exec</string>
+    <string name="invite_mailer_url" translatable="false">https://script.google.com/macros/s/AKfycbz_ITXEMOA8qpzgQxuFCUSBTgaRk4npQKwdZphtblUZ2eCYOWe6kCZ6oGNI1nfdSM-E9w/exec</string>
+
+    <!-- Paste your deployed EmailOtpAuth.gs Web App URL (https://script.google.com/macros/s/.../exec) -->
+    <string name="email_otp_url" translatable="false">https://script.google.com/macros/s/AKfycbwu1bfAhpfg8XzZKE_dAs5g0YapiDZtQX9uA5Zh8TC3j4Ltr-09spGF9meWlAm8VFT4oA/exec</string>
 </resources>

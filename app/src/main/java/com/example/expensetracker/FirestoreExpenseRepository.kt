@@ -18,6 +18,19 @@ import java.util.Locale
 class FirestoreExpenseRepository(context: Context) {
     private val db: FirebaseFirestore = FirestoreProvider.get(context.applicationContext)
 
+    fun upsertUserProfile(uid: String, displayName: String) {
+        val trimmed = displayName.trim().take(80)
+        if (uid.isBlank() || trimmed.isBlank()) return
+        db.collection(COLLECTION_USERS)
+            .document(uid)
+            .set(
+                mapOf(
+                    FIELD_USER_DISPLAY_NAME to trimmed,
+                    FIELD_USER_UPDATED_AT to FieldValue.serverTimestamp()
+                )
+            )
+    }
+
     fun ensurePersonalGroup(
         ownerUid: String,
         ownerName: String? = null,
@@ -248,7 +261,8 @@ class FirestoreExpenseRepository(context: Context) {
                         lastEditChanges = (doc.get(FIELD_EXPENSE_LAST_EDIT_CHANGES) as? List<*>)
                             ?.mapNotNull { (it as? String)?.takeIf { s -> s.isNotBlank() } }
                             .orEmpty(),
-                        isSettlement = doc.getBoolean(FIELD_EXPENSE_IS_SETTLEMENT) ?: false
+                        isSettlement = doc.getBoolean(FIELD_EXPENSE_IS_SETTLEMENT) ?: false,
+                        paymentMethod = doc.getString(FIELD_EXPENSE_PAYMENT_METHOD)?.takeIf { it.isNotBlank() }
                     )
                 }.sortedWith(
                     compareByDescending<Expense> { it.date }
@@ -276,6 +290,7 @@ class FirestoreExpenseRepository(context: Context) {
                         family = doc.getString(FIELD_MEMBER_FAMILY)?.takeIf { it.isNotBlank() },
                         splitRatio = (doc.getDouble(FIELD_MEMBER_SPLIT_RATIO) ?: 1.0).takeIf { it > 0.0 } ?: 1.0,
                         includeInFamilySplit = doc.getBoolean(FIELD_MEMBER_INCLUDE_IN_FAMILY_SPLIT) ?: true,
+                        hasOwnerNickname = doc.getBoolean(FIELD_MEMBER_HAS_OWNER_NICKNAME) ?: false,
                         contribution = contributionsByMember[doc.id] ?: 0.0,
                         userUid = doc.getString(FIELD_MEMBER_USER_UID),
                         createdAtMillis = doc.getTimestamp(FIELD_MEMBER_CREATED_AT)?.toDate()?.time ?: 0L
@@ -286,16 +301,67 @@ class FirestoreExpenseRepository(context: Context) {
                         .thenBy { it.id }
                 )
 
-                onComplete(
-                    Result.success(
-                        GroupDetails(
-                            group = groupDoc.toExpenseGroup(expenses.size, 0.0),
-                            members = members,
-                            expenses = expenses,
-                            families = families
+                val group = groupDoc.toExpenseGroup(expenses.size, 0.0)
+                val profileUidsToFetch = members
+                    .filter { !it.hasOwnerNickname && !it.userUid.isNullOrBlank() }
+                    .mapNotNull { it.userUid }
+                    .distinct()
+
+                if (profileUidsToFetch.isEmpty()) {
+                    onComplete(
+                        Result.success(
+                            GroupDetails(
+                                group = group,
+                                members = members,
+                                expenses = expenses,
+                                families = families
+                            )
                         )
                     )
-                )
+                } else {
+                    val profileTasks = profileUidsToFetch.map { uid ->
+                        db.collection(COLLECTION_USERS).document(uid).get()
+                    }
+                    Tasks.whenAllComplete(profileTasks)
+                        .addOnSuccessListener {
+                            val profileNamesByUid = mutableMapOf<String, String>()
+                            profileUidsToFetch.forEachIndexed { idx, uid ->
+                                val snap = profileTasks[idx].takeIf { it.isSuccessful }?.result
+                                val name = snap?.getString(FIELD_USER_DISPLAY_NAME)?.trim()?.takeIf { it.isNotBlank() }
+                                if (name != null) profileNamesByUid[uid] = name
+                            }
+                            val resolvedMembers = members.map { member ->
+                                if (!member.hasOwnerNickname && !member.userUid.isNullOrBlank()) {
+                                    val profileName = profileNamesByUid[member.userUid]
+                                    if (profileName != null) member.copy(name = profileName) else member
+                                } else {
+                                    member
+                                }
+                            }
+                            onComplete(
+                                Result.success(
+                                    GroupDetails(
+                                        group = group,
+                                        members = resolvedMembers,
+                                        expenses = expenses,
+                                        families = families
+                                    )
+                                )
+                            )
+                        }
+                        .addOnFailureListener {
+                            onComplete(
+                                Result.success(
+                                    GroupDetails(
+                                        group = group,
+                                        members = members,
+                                        expenses = expenses,
+                                        families = families
+                                    )
+                                )
+                            )
+                        }
+                }
             }
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
@@ -604,6 +670,8 @@ class FirestoreExpenseRepository(context: Context) {
         val safeRatio = if (newSplitRatio > 0.0) newSplitRatio else 1.0
         val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
         val memberRef = groupRef.collection(COLLECTION_MEMBERS).document(member.id)
+        val nameChanged = trimmedName != member.name.trim()
+        val hasOwnerNickname = member.hasOwnerNickname || nameChanged
         val batch = db.batch()
         batch.update(
             memberRef,
@@ -616,6 +684,7 @@ class FirestoreExpenseRepository(context: Context) {
                 FIELD_MEMBER_FAMILY to trimmedFamily,
                 FIELD_MEMBER_SPLIT_RATIO to safeRatio,
                 FIELD_MEMBER_INCLUDE_IN_FAMILY_SPLIT to newIncludeInFamilySplit,
+                FIELD_MEMBER_HAS_OWNER_NICKNAME to hasOwnerNickname,
                 FIELD_MEMBER_ACTIVE to true
             )
         )
@@ -669,6 +738,7 @@ class FirestoreExpenseRepository(context: Context) {
         note: String,
         date: String,
         subcategory: String? = null,
+        paymentMethod: String? = null,
         onComplete: (Result<Unit>) -> Unit
     ) {
         val validContributions = contributions.filter { it.amount > 0.0 }
@@ -681,6 +751,7 @@ class FirestoreExpenseRepository(context: Context) {
             .collection(COLLECTION_EXPENSES)
         val splitId = expensesRef.document().id
         val actor = currentActor()
+        val cleanPaymentMethod = paymentMethod?.trim()?.take(40)?.takeIf { it.isNotBlank() }
         val batch = db.batch()
         validContributions.forEach { contribution ->
             batch.set(
@@ -691,6 +762,7 @@ class FirestoreExpenseRepository(context: Context) {
                     FIELD_EXPENSE_AMOUNT to contribution.amount,
                     FIELD_EXPENSE_CATEGORY to category,
                     FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                    FIELD_EXPENSE_PAYMENT_METHOD to cleanPaymentMethod,
                     FIELD_EXPENSE_NOTE to note,
                     FIELD_EXPENSE_DATE to date,
                     FIELD_EXPENSE_SPLIT_ID to splitId,
@@ -722,6 +794,7 @@ class FirestoreExpenseRepository(context: Context) {
         note: String,
         date: String,
         subcategory: String? = null,
+        paymentMethod: String? = null,
         editChanges: List<String> = emptyList(),
         onComplete: (Result<Unit>) -> Unit
     ) {
@@ -739,6 +812,7 @@ class FirestoreExpenseRepository(context: Context) {
             .toMutableMap()
         val actor = currentActor()
         val sanitizedChanges = sanitizeEditChanges(editChanges)
+        val cleanPaymentMethod = paymentMethod?.trim()?.take(40)?.takeIf { it.isNotBlank() }
         val batch = db.batch()
 
         validContributions.forEach { contribution ->
@@ -751,6 +825,7 @@ class FirestoreExpenseRepository(context: Context) {
                     FIELD_EXPENSE_AMOUNT to contribution.amount,
                     FIELD_EXPENSE_CATEGORY to category,
                     FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                    FIELD_EXPENSE_PAYMENT_METHOD to cleanPaymentMethod,
                     FIELD_EXPENSE_NOTE to note,
                     FIELD_EXPENSE_DATE to date,
                     FIELD_EXPENSE_SPLIT_ID to splitId,
@@ -816,6 +891,7 @@ class FirestoreExpenseRepository(context: Context) {
         expenseType: String = EXPENSE_TYPE_INDIVIDUAL,
         splitShares: List<SplitShare> = emptyList(),
         splitPayers: List<SplitShare> = emptyList(),
+        paymentMethod: String? = null,
         editChanges: List<String> = emptyList(),
         onComplete: (Result<Unit>) -> Unit
     ) {
@@ -828,6 +904,7 @@ class FirestoreExpenseRepository(context: Context) {
         val payersPayload = splitPayers.toFirestoreShares()
         val actor = currentActor()
         val sanitizedChanges = sanitizeEditChanges(editChanges)
+        val cleanPaymentMethod = paymentMethod?.trim()?.take(40)?.takeIf { it.isNotBlank() }
         val batch = db.batch()
         if (keeper != null) {
             val updateData = mutableMapOf<String, Any?>(
@@ -836,6 +913,7 @@ class FirestoreExpenseRepository(context: Context) {
                 FIELD_EXPENSE_AMOUNT to amount,
                 FIELD_EXPENSE_CATEGORY to category,
                 FIELD_EXPENSE_SUBCATEGORY to subcategory,
+                FIELD_EXPENSE_PAYMENT_METHOD to cleanPaymentMethod,
                 FIELD_EXPENSE_NOTE to note,
                 FIELD_EXPENSE_DATE to date,
                 FIELD_EXPENSE_SPLIT_ID to null,
@@ -897,6 +975,7 @@ class FirestoreExpenseRepository(context: Context) {
         splitShares: List<SplitShare> = emptyList(),
         splitPayers: List<SplitShare> = emptyList(),
         isSettlement: Boolean = false,
+        paymentMethod: String? = null,
         onComplete: (Result<String>) -> Unit
     ) {
         val expenseRef = db.collection(COLLECTION_GROUPS)
@@ -904,12 +983,14 @@ class FirestoreExpenseRepository(context: Context) {
             .collection(COLLECTION_EXPENSES)
             .document()
         val actor = currentActor()
+        val cleanPaymentMethod = paymentMethod?.trim()?.take(40)?.takeIf { it.isNotBlank() }
         val payload = mutableMapOf<String, Any?>(
             FIELD_EXPENSE_PAID_BY_MEMBER_ID to paidByMemberId,
             FIELD_EXPENSE_PAID_BY_USER_UID to paidByUserUid,
             FIELD_EXPENSE_AMOUNT to amount,
             FIELD_EXPENSE_CATEGORY to category,
             FIELD_EXPENSE_SUBCATEGORY to subcategory,
+            FIELD_EXPENSE_PAYMENT_METHOD to cleanPaymentMethod,
             FIELD_EXPENSE_NOTE to note,
             FIELD_EXPENSE_DATE to date,
             FIELD_EXPENSE_TYPE to expenseType,
@@ -939,12 +1020,14 @@ class FirestoreExpenseRepository(context: Context) {
         val typeToSave = expense.resolvedType
         val actor = currentActor()
         val sanitizedChanges = sanitizeEditChanges(editChanges)
+        val cleanPaymentMethod = expense.paymentMethod?.trim()?.take(40)?.takeIf { it.isNotBlank() }
         val updateData = mutableMapOf<String, Any?>(
             FIELD_EXPENSE_PAID_BY_MEMBER_ID to expense.paidByMemberId,
             FIELD_EXPENSE_PAID_BY_USER_UID to expense.paidByUserUid,
             FIELD_EXPENSE_AMOUNT to expense.amount,
             FIELD_EXPENSE_CATEGORY to expense.category,
             FIELD_EXPENSE_SUBCATEGORY to expense.subcategory,
+            FIELD_EXPENSE_PAYMENT_METHOD to cleanPaymentMethod,
             FIELD_EXPENSE_NOTE to expense.note,
             FIELD_EXPENSE_DATE to expense.date,
             FIELD_EXPENSE_TYPE to typeToSave,
@@ -1222,6 +1305,7 @@ class FirestoreExpenseRepository(context: Context) {
     }
 
     private companion object {
+        const val COLLECTION_USERS = "users"
         const val COLLECTION_GROUPS = "groups"
         const val COLLECTION_FAMILIES = "families"
         const val COLLECTION_MEMBERS = "members"
@@ -1250,7 +1334,11 @@ class FirestoreExpenseRepository(context: Context) {
         const val FIELD_MEMBER_FAMILY_ID = "familyId"
         const val FIELD_MEMBER_FAMILY = "family"
         const val FIELD_MEMBER_SPLIT_RATIO = "splitRatio"
+        const val FIELD_USER_DISPLAY_NAME = "displayName"
+        const val FIELD_USER_UPDATED_AT = "updatedAt"
+
         const val FIELD_MEMBER_INCLUDE_IN_FAMILY_SPLIT = "includeInFamilySplit"
+        const val FIELD_MEMBER_HAS_OWNER_NICKNAME = "hasOwnerNickname"
         const val FIELD_MEMBER_USER_UID = "userUid"
         const val FIELD_MEMBER_ACTIVE = "isActive"
         const val FIELD_MEMBER_CREATED_AT = "createdAt"
@@ -1273,6 +1361,7 @@ class FirestoreExpenseRepository(context: Context) {
         const val FIELD_EXPENSE_EDIT_COUNT = "editCount"
         const val FIELD_EXPENSE_LAST_EDIT_CHANGES = "lastEditChanges"
         const val FIELD_EXPENSE_IS_SETTLEMENT = "isSettlement"
+        const val FIELD_EXPENSE_PAYMENT_METHOD = "paymentMethod"
         const val FIELD_EXPENSE_CREATED_AT = "createdAt"
         const val FIELD_EXPENSE_UPDATED_AT = "updatedAt"
     }

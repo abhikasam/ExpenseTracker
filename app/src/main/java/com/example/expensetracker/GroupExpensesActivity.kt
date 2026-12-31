@@ -494,7 +494,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             when {
                 isPersonalGroup -> "Only you can add expenses to this personal group."
                 isMultiFamilyGroup -> "Within a family, members split 1:1. Family ratio defaults to strength (editable)."
-                else -> "Edit icon marks a person without an email."
+                else -> "Tap a person to view their expenses, or use the edit icon."
             },
             12f,
             muted,
@@ -578,7 +578,14 @@ class GroupExpensesActivity : AppCompatActivity() {
 
         fun buildMemberRow(member: GroupMember): LinearLayout {
             val missingEmail = !isPersonalGroup && member.email.isNullOrBlank()
+            val isGroupOwnerMember = !isPersonalGroup && currentGroup != null && (
+                member.userUid == currentGroup?.ownerUid ||
+                    member.id == currentGroup?.ownerUid ||
+                    member.id == "owner"
+                )
+            val ownerAccent = Color.rgb(34, 88, 128)
             val shownName = displayMemberName(member)
+            val displayLabel = if (isGroupOwnerMember) "$shownName (owner)" else shownName
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -590,15 +597,18 @@ class GroupExpensesActivity : AppCompatActivity() {
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(green)
-                background = rounded(Color.rgb(231, 240, 234), 12)
+                setTextColor(if (isGroupOwnerMember) ownerAccent else green)
+                background = rounded(
+                    if (isGroupOwnerMember) Color.rgb(228, 238, 248) else Color.rgb(231, 240, 234),
+                    12
+                )
             }
             row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
             val nameColumn = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), 0, dp(8), 0)
             }
-            nameColumn.addView(label(shownName, 14f, ink, true))
+            nameColumn.addView(label(displayLabel, 14f, if (isGroupOwnerMember) ownerAccent else ink, true))
             if (isMultiFamilyGroup && !member.includeInFamilySplit) {
                 nameColumn.addView(label("Excluded from family split", 11f, muted, false))
             }
@@ -614,7 +624,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                 }
             }
             row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (canDeleteGroup && (missingEmail || isMultiFamilyGroup)) {
+            if (canDeleteGroup) {
                 row.addView(ImageView(this).apply {
                     setImageDrawable(ExpenseSubcategories.iconDrawable(pencilPath, green))
                     scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1260,6 +1270,7 @@ class GroupExpensesActivity : AppCompatActivity() {
 
     private fun showEditMemberDialog(member: GroupMember) {
         if (isPersonalGroup || !canDeleteGroup) return
+        val isSelf = ExpenseRowUi.isCurrentUser(currentGroup, member)
         val nameInput = input(
             "Name",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
@@ -1286,9 +1297,11 @@ class GroupExpensesActivity : AppCompatActivity() {
             if (isMultiFamilyGroup && !member.family.isNullOrBlank()) {
                 addView(label("Family: ${member.family} (1:1 inside)", 12f, green, true), margins(bottom = 8))
             }
-            addView(nameInput, margins(bottom = 8))
-            addView(phoneInput, margins(bottom = 8))
-            addView(emailInput, if (isMultiFamilyGroup) margins(bottom = 8) else matchWrap())
+            addView(nameInput, margins(bottom = if (isSelf && !isMultiFamilyGroup) 0 else 8))
+            if (!isSelf) {
+                addView(phoneInput, margins(bottom = 8))
+                addView(emailInput, if (isMultiFamilyGroup) margins(bottom = 8) else matchWrap())
+            }
             if (isMultiFamilyGroup) {
                 addView(includeCheck, matchWrap())
                 addView(
@@ -1300,7 +1313,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             }
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Edit person")
+            .setTitle(if (isSelf) "Edit my name" else "Edit person")
             .setView(container)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null)
@@ -1309,32 +1322,32 @@ class GroupExpensesActivity : AppCompatActivity() {
             val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             saveButton.setOnClickListener {
                 val newName = nameInput.text.toString().trim()
-                val newPhone = phoneInput.text.toString().trim()
-                val newEmail = emailInput.text.toString().trim()
+                val newPhone = if (isSelf) member.phone.orEmpty() else phoneInput.text.toString().trim()
+                val newEmail = if (isSelf) member.email.orEmpty() else emailInput.text.toString().trim()
                 val nameExists = members.any { it.id != member.id && it.name.trim().equals(newName, ignoreCase = true) }
-                val phoneExists = newPhone.isNotBlank() && members.any { it.id != member.id && it.phone?.trim() == newPhone }
-                val emailExists = newEmail.isNotBlank() && members.any {
+                val phoneExists = !isSelf && newPhone.isNotBlank() && members.any { it.id != member.id && it.phone?.trim() == newPhone }
+                val emailExists = !isSelf && newEmail.isNotBlank() && members.any {
                     it.id != member.id && it.email?.trim()?.equals(newEmail, ignoreCase = true) == true
                 }
                 when {
                     newName.isBlank() -> nameInput.error = "Enter a name"
                     newName.length > 80 -> nameInput.error = "Name must be 80 characters or fewer"
                     nameExists -> nameInput.error = "That name is already in this group"
-                    newPhone.length > 24 -> phoneInput.error = "Phone number must be 24 characters or fewer"
+                    !isSelf && newPhone.length > 24 -> phoneInput.error = "Phone number must be 24 characters or fewer"
                     phoneExists -> phoneInput.error = "This phone number is already in the group"
-                    newEmail.isNotBlank() && !Patterns.EMAIL_ADDRESS.matcher(newEmail).matches() ->
+                    !isSelf && newEmail.isNotBlank() && !Patterns.EMAIL_ADDRESS.matcher(newEmail).matches() ->
                         emailInput.error = "Enter a valid email address"
                     emailExists -> emailInput.error = "This email is already in the group"
                     else -> {
                         saveButton.isEnabled = false
-                        val emailChanged = newEmail.isNotBlank() &&
+                        val emailChanged = !isSelf && newEmail.isNotBlank() &&
                             !newEmail.equals(member.email.orEmpty(), ignoreCase = true)
                         repository.updateMember(
                             groupId = groupId,
                             member = member,
                             newName = newName,
-                            newEmail = newEmail.ifBlank { null },
-                            newPhone = newPhone.ifBlank { null },
+                            newEmail = if (isSelf) member.email else newEmail.ifBlank { null },
+                            newPhone = if (isSelf) member.phone else newPhone.ifBlank { null },
                             newFamilyId = member.familyId,
                             newFamily = member.family,
                             newSplitRatio = 1.0,

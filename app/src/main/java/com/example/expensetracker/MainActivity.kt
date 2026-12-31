@@ -26,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import android.util.Log
 import android.widget.Toast
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.userProfileChangeRequest
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -37,8 +38,10 @@ import java.util.concurrent.Future
 class MainActivity : AppCompatActivity() {
     private lateinit var repository: FirestoreExpenseRepository
     private lateinit var groupList: LinearLayout
+    private lateinit var accountSubtitleText: TextView
     private val profilePhotoExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var profilePhotoLoad: Future<*>? = null
+    private val namePromptPrefs by lazy { getSharedPreferences("expense_tracker_prefs", MODE_PRIVATE) }
 
     private val ink = Color.rgb(32, 47, 43)
     private val muted = Color.rgb(111, 126, 120)
@@ -58,6 +61,9 @@ class MainActivity : AppCompatActivity() {
         showLoadingGroups()
         val currentUser = FirebaseAuth.getInstance().currentUser
         if (currentUser != null) {
+            currentUser.displayName?.trim()?.takeIf { it.isNotBlank() }?.let { name ->
+                repository.upsertUserProfile(currentUser.uid, name)
+            }
             repository.ensurePersonalGroup(
                 ownerUid = currentUser.uid,
                 ownerName = currentUser.displayName
@@ -67,6 +73,7 @@ class MainActivity : AppCompatActivity() {
                     Log.w("MainActivity", "Could not ensure Personal group", result.exceptionOrNull())
                 }
                 refreshGroups()
+                maybePromptForDisplayName()
             }
         }
     }
@@ -88,6 +95,103 @@ class MainActivity : AppCompatActivity() {
         FirebaseAuth.getInstance().signOut()
         startActivity(Intent(this, AuthActivity::class.java))
         finish()
+    }
+
+    private fun buildAccountSubtitle(): String {
+        val user = FirebaseAuth.getInstance().currentUser
+        val name = user?.displayName?.trim()?.takeIf { it.isNotBlank() }
+        return if (name != null) "Signed in as $name" else "Keep shared expenses organized in one place."
+    }
+
+    private fun maybePromptForDisplayName() {
+        val user = FirebaseAuth.getInstance().currentUser ?: return
+        val prefKey = "prompted_name_${user.uid}"
+        if (namePromptPrefs.getBoolean(prefKey, false)) return
+        val emailPrefix = user.email?.substringBefore('@')?.trim().orEmpty()
+        val currentName = user.displayName?.trim().orEmpty()
+        val looksDefault = currentName.isBlank() ||
+            (emailPrefix.isNotBlank() && currentName.equals(emailPrefix, ignoreCase = true))
+        if (!looksDefault) return
+        namePromptPrefs.edit().putBoolean(prefKey, true).apply()
+        showEditDisplayNameDialog(isOnboarding = true)
+    }
+
+    private fun showEditDisplayNameDialog(isOnboarding: Boolean) {
+        val user = FirebaseAuth.getInstance().currentUser ?: return
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(10), dp(22), dp(4))
+        }
+        wrapper.addView(
+            label(
+                "This is your account display name (separate from names others set for you in their groups).",
+                12.5f,
+                muted,
+                false
+            ),
+            margins(bottom = 12)
+        )
+        val nameField = EditText(this).apply {
+            hint = "Your name"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            isSingleLine = true
+            textSize = 15f
+            setTextColor(ink)
+            setHintTextColor(muted)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(Color.rgb(247, 249, 247), 12, line)
+            val existing = user.displayName?.trim().orEmpty()
+            val emailPrefix = user.email?.substringBefore('@')?.trim().orEmpty()
+            if (!isOnboarding && existing.isNotBlank()) {
+                setText(existing)
+                setSelection(existing.length)
+            } else if (existing.isNotBlank() && !existing.equals(emailPrefix, ignoreCase = true)) {
+                setText(existing)
+                setSelection(existing.length)
+            }
+        }
+        wrapper.addView(nameField, matchWrap())
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (isOnboarding) "Set your name" else "Edit my name")
+            .setView(wrapper)
+            .setNegativeButton(if (isOnboarding) "Skip" else "Cancel", null)
+            .setPositiveButton("Save", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val newName = nameField.text.toString().trim()
+                if (newName.isBlank()) {
+                    nameField.error = "Enter your name"
+                    return@setOnClickListener
+                }
+                if (newName.length > 80) {
+                    nameField.error = "Use 80 characters or fewer"
+                    return@setOnClickListener
+                }
+                val saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                saveBtn.isEnabled = false
+                user.updateProfile(userProfileChangeRequest { displayName = newName })
+                    .addOnSuccessListener {
+                        if (isFinishing || isDestroyed) return@addOnSuccessListener
+                        repository.upsertUserProfile(user.uid, newName)
+                        namePromptPrefs.edit().putBoolean("prompted_name_${user.uid}", true).apply()
+                        if (::accountSubtitleText.isInitialized) {
+                            accountSubtitleText.text = buildAccountSubtitle()
+                        }
+                        Toast.makeText(this, "Name updated", Toast.LENGTH_SHORT).show()
+                        dialog.dismiss()
+                    }
+                    .addOnFailureListener { error ->
+                        if (isFinishing || isDestroyed) return@addOnFailureListener
+                        saveBtn.isEnabled = true
+                        Log.w("MainActivity", "Failed to update display name", error)
+                        Toast.makeText(this, "Couldn't update your name.", Toast.LENGTH_LONG).show()
+                    }
+            }
+        }
+        dialog.show()
     }
 
     private fun loadProfilePhoto(imageView: ImageView, photoUri: Uri) {
@@ -169,7 +273,17 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             setOnClickListener { image ->
+                val user = FirebaseAuth.getInstance().currentUser
+                val shownName = user?.displayName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: user?.email?.substringBefore('@').orEmpty()
                 PopupMenu(this@MainActivity, image).apply {
+                    if (shownName.isNotBlank()) {
+                        menu.add(shownName).isEnabled = false
+                    }
+                    menu.add("Edit my name").setOnMenuItemClickListener {
+                        showEditDisplayNameDialog(isOnboarding = false)
+                        true
+                    }
                     menu.add("Sign out").setOnMenuItemClickListener {
                         signOut()
                         true
@@ -185,8 +299,8 @@ class MainActivity : AppCompatActivity() {
             loadProfilePhoto(profileImage, photoUrl)
         }
         content.addView(pageHeading)
-        content.addView(label("Keep shared expenses organized in one place.", 14f, muted, false),
-            margins(bottom = 24))
+        accountSubtitleText = label(buildAccountSubtitle(), 14f, muted, false)
+        content.addView(accountSubtitleText, margins(bottom = 24))
 
         val welcomeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

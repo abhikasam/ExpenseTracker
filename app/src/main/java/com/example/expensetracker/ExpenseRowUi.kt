@@ -151,7 +151,8 @@ internal object ExpenseRowUi {
         newType: String,
         newPayers: List<SplitShare>,
         newShares: List<SplitShare>,
-        rawMemberNames: Map<String, String>
+        rawMemberNames: Map<String, String>,
+        newPaymentMethod: String? = null
     ): List<String> {
         if (oldItems.isEmpty()) return emptyList()
         val first = oldItems.first()
@@ -225,6 +226,11 @@ internal object ExpenseRowUi {
         }
         if (oldDate != newDate) {
             diffs += "Date: ${ExpenseDateTime.formatForRow(oldDate)} → ${ExpenseDateTime.formatForRow(newDate)}"
+        }
+        val oldPaymentMethod = oldItems.firstNotNullOfOrNull { it.paymentMethod?.takeIf { p -> p.isNotBlank() } }
+        val cleanNewPayment = newPaymentMethod?.trim()?.takeIf { it.isNotBlank() }
+        if (!oldPaymentMethod.equals(cleanNewPayment, ignoreCase = true)) {
+            diffs += "Payment: ${oldPaymentMethod ?: "None"} → ${cleanNewPayment ?: "None"}"
         }
         if (oldType != newType) {
             diffs += "Type: ${typeLabel(oldType)} → ${typeLabel(newType)}"
@@ -425,14 +431,47 @@ internal object ExpenseRowUi {
             details.addView(label(activity, subtitle, 11.5f, muted, false))
         }
 
-        if (!isSettlementRow && showMemberTags && memberTags.isNotEmpty()) {
+        val expensePaymentMethod = if (!isSettlementRow) {
+            items.firstNotNullOfOrNull { it.paymentMethod?.takeIf { p -> p.isNotBlank() } }
+        } else null
+        if ((!isSettlementRow && showMemberTags && memberTags.isNotEmpty()) || !expensePaymentMethod.isNullOrBlank()) {
             val tagsContainer = createTagWrapLayout(activity).apply {
                 setPadding(0, dp(activity, 5), 0, 0)
             }
-            memberTags.forEach { memberName ->
-                tagsContainer.addView(
-                    tagView(activity, memberName, Color.rgb(138, 90, 43), Color.rgb(244, 236, 226))
-                )
+            if (showMemberTags) {
+                memberTags.forEach { memberName ->
+                    tagsContainer.addView(
+                        tagView(activity, memberName, Color.rgb(138, 90, 43), Color.rgb(244, 236, 226))
+                    )
+                }
+            }
+            if (!expensePaymentMethod.isNullOrBlank()) {
+                val pmPill = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(activity, 3), dp(activity, 1), dp(activity, 7), dp(activity, 1))
+                    background = rounded(activity, Color.rgb(240, 244, 241), 8)
+                    addView(
+                        ImageView(activity).apply {
+                            setImageDrawable(SettleUpActivity.paymentBadgeDrawable(expensePaymentMethod))
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                        },
+                        LinearLayout.LayoutParams(dp(activity, 14), dp(activity, 14)).apply {
+                            marginEnd = dp(activity, 4)
+                        }
+                    )
+                    addView(
+                        TextView(activity).apply {
+                            text = expensePaymentMethod
+                            textSize = 10f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(ink)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                }
+                tagsContainer.addView(pmPill)
             }
             details.addView(
                 tagsContainer,

@@ -7,11 +7,18 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.text.InputFilter
+import android.text.InputType
 import android.util.Log
+import android.util.Patterns
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -39,6 +46,26 @@ class AuthActivity : AppCompatActivity() {
     private lateinit var auth: FirebaseAuth
     private var addGoogleAccountAction: Button? = null
     private var pendingSignInAfterAddAccount = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingOtpEmail: String? = null
+    private var resendSecondsLeft = 0
+    private var resendLinkView: TextView? = null
+    private var emailInputView: EditText? = null
+    private var otpInputView: EditText? = null
+    private var otpActionBtn: Button? = null
+    private val cooldownRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            if (resendSecondsLeft > 0) {
+                resendSecondsLeft--
+                updateResendLabel()
+                if (resendSecondsLeft > 0) {
+                    mainHandler.postDelayed(this, 1000L)
+                }
+            }
+        }
+    }
 
     private val addAccountLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -118,7 +145,7 @@ class AuthActivity : AppCompatActivity() {
             setPadding(0, dp(10), 0, dp(6))
         })
         content.addView(label(
-            "Sign in with Google to see your expense groups.",
+            "Sign in with Google or a 6-digit email code.",
             14f,
             muted,
             false
@@ -161,11 +188,267 @@ class AuthActivity : AppCompatActivity() {
         }
         content.addView(addGoogleAccountAction, matchWrap())
 
+        val dividerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val leftLine = View(this).apply { setBackgroundColor(line) }
+        val rightLine = View(this).apply { setBackgroundColor(line) }
+        dividerRow.addView(leftLine, LinearLayout.LayoutParams(0, dp(1), 1f))
+        dividerRow.addView(
+            label("OR", 11f, muted, true).apply {
+                setPadding(dp(12), 0, dp(12), 0)
+            }
+        )
+        dividerRow.addView(rightLine, LinearLayout.LayoutParams(0, dp(1), 1f))
+        content.addView(dividerRow, margins(top = 20, bottom = 18))
+
+        val otpCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = rounded(Color.WHITE, 18, line)
+        }
+        val activeOtpEmail = pendingOtpEmail
+        if (activeOtpEmail.isNullOrBlank()) {
+            otpCard.addView(label("Sign in with email code", 15f, ink, true), margins(bottom = 4))
+            otpCard.addView(
+                label("We'll send a 6-digit OTP to your email address.", 12.5f, muted, false),
+                margins(bottom = 12)
+            )
+            emailInputView = EditText(this).apply {
+                hint = "you@example.com"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                isSingleLine = true
+                textSize = 15f
+                setTextColor(ink)
+                setHintTextColor(muted)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = rounded(Color.rgb(247, 249, 247), 12, line)
+            }
+            otpInputView = null
+            resendLinkView = null
+            otpCard.addView(emailInputView, margins(bottom = 12))
+            otpActionBtn = Button(this).apply {
+                text = "Send 6-digit code"
+                isAllCaps = false
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+                background = rounded(green, 12)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                setOnClickListener { requestEmailOtp() }
+            }
+            otpCard.addView(otpActionBtn, matchWrap())
+        } else {
+            otpCard.addView(label("Enter 6-digit code", 15f, ink, true), margins(bottom = 4))
+            otpCard.addView(
+                label("Sent to $activeOtpEmail", 12.5f, muted, false),
+                margins(bottom = 12)
+            )
+            emailInputView = null
+            otpInputView = EditText(this).apply {
+                hint = "000000"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                filters = arrayOf(InputFilter.LengthFilter(6))
+                isSingleLine = true
+                gravity = Gravity.CENTER
+                textSize = 22f
+                letterSpacing = 0.25f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ink)
+                setHintTextColor(Color.rgb(180, 190, 185))
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = rounded(Color.rgb(247, 249, 247), 12, line)
+            }
+            otpCard.addView(otpInputView, margins(bottom = 12))
+            otpActionBtn = Button(this).apply {
+                text = "Verify & sign in"
+                isAllCaps = false
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+                background = rounded(green, 12)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                setOnClickListener { verifyEmailOtp(activeOtpEmail) }
+            }
+            otpCard.addView(otpActionBtn, margins(bottom = 10))
+
+            val linksRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            resendLinkView = TextView(this).apply {
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (resendSecondsLeft <= 0) {
+                        sendOtpTo(activeOtpEmail)
+                    }
+                }
+            }
+            updateResendLabel()
+            linksRow.addView(resendLinkView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            linksRow.addView(TextView(this).apply {
+                text = "Change email"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(muted)
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    pendingOtpEmail = null
+                    stopResendTimer()
+                    showSignIn()
+                }
+            })
+            otpCard.addView(linksRow, matchWrap())
+        }
+        content.addView(otpCard, matchWrap())
+
         root.addView(content, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
         setContentView(root)
+    }
+
+    private fun requestEmailOtp() {
+        val email = emailInputView?.text?.toString()?.trim()?.lowercase().orEmpty()
+        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            emailInputView?.error = "Enter a valid email address"
+            return
+        }
+        if (!EmailOtpClient.isConfigured(this)) {
+            showSignIn(
+                message = "Email OTP isn't configured yet. Paste your deployed EmailOtpAuth.gs URL into strings.xml (email_otp_url).",
+                messageIsError = true
+            )
+            emailInputView?.setText(email)
+            return
+        }
+        sendOtpTo(email)
+    }
+
+    private fun sendOtpTo(email: String) {
+        otpActionBtn?.isEnabled = false
+        setGoogleButtonEnabled(false)
+        EmailOtpClient.sendOtp(this, email) { result ->
+            if (isFinishing || isDestroyed) return@sendOtp
+            otpActionBtn?.isEnabled = true
+            setGoogleButtonEnabled(true)
+            result.onSuccess { cooldownSeconds ->
+                pendingOtpEmail = email
+                startResendTimer(cooldownSeconds)
+                showSignIn(
+                    message = "6-digit code sent to $email. Check your inbox (and spam folder).",
+                    messageIsError = false
+                )
+            }.onFailure { error ->
+                Log.w("AuthActivity", "Send email OTP failed", error)
+                showSignIn(
+                    message = error.message ?: "Couldn't send the sign-in code. Please try again.",
+                    messageIsError = true
+                )
+                emailInputView?.setText(email)
+            }
+        }
+    }
+
+    private fun verifyEmailOtp(email: String) {
+        val code = otpInputView?.text?.toString()?.trim().orEmpty()
+        if (!Regex("^\\d{6}$").matches(code)) {
+            otpInputView?.error = "Enter the 6-digit code"
+            return
+        }
+        otpActionBtn?.isEnabled = false
+        setGoogleButtonEnabled(false)
+        EmailOtpClient.verifyOtp(this, email, code) { result ->
+            if (isFinishing || isDestroyed) return@verifyOtp
+            result.onSuccess { customToken ->
+                auth.signInWithCustomToken(customToken).addOnCompleteListener { authTask ->
+                    if (isFinishing || isDestroyed) return@addOnCompleteListener
+                    if (!authTask.isSuccessful) {
+                        Log.w("AuthActivity", "Custom token sign-in failed: ${authErrorCode(authTask.exception)}", authTask.exception)
+                        otpActionBtn?.isEnabled = true
+                        setGoogleButtonEnabled(true)
+                        showSignIn(
+                            message = friendlyAuthMessage(authTask.exception),
+                            messageIsError = true
+                        )
+                        return@addOnCompleteListener
+                    }
+                    stopResendTimer()
+                    pendingOtpEmail = null
+                    val signedInUser = auth.currentUser
+                    if (signedInUser == null) {
+                        showSignIn("Sign-in didn't return an account. Please try again.")
+                        return@addOnCompleteListener
+                    }
+                    // Refresh user profile and ID token so email & email_verified claims from the server are loaded.
+                    signedInUser.reload().addOnCompleteListener { reloadTask ->
+                        if (isFinishing || isDestroyed) return@addOnCompleteListener
+                        val refreshed = auth.currentUser ?: signedInUser
+                        if (!reloadTask.isSuccessful) {
+                            Log.w("AuthActivity", "Reload after OTP sign-in failed", reloadTask.exception)
+                        }
+                        refreshed.getIdToken(true).addOnCompleteListener {
+                            if (isFinishing || isDestroyed) return@addOnCompleteListener
+                            if (refreshed.isEmailVerified) {
+                                openGroups()
+                            } else {
+                                auth.signOut()
+                                showSignIn(
+                                    message = "Signed in, but Firebase didn't mark $email as verified. Check EmailOtpAuth.gs logs and try again.",
+                                    messageIsError = true
+                                )
+                            }
+                        }
+                    }
+                }
+            }.onFailure { error ->
+                Log.w("AuthActivity", "Verify email OTP failed", error)
+                otpActionBtn?.isEnabled = true
+                setGoogleButtonEnabled(true)
+                showSignIn(
+                    message = error.message ?: "Couldn't verify the code. Please try again.",
+                    messageIsError = true
+                )
+            }
+        }
+    }
+
+    private fun startResendTimer(seconds: Int) {
+        stopResendTimer()
+        resendSecondsLeft = seconds.coerceAtLeast(15)
+        updateResendLabel()
+        mainHandler.postDelayed(cooldownRunnable, 1000L)
+    }
+
+    private fun stopResendTimer() {
+        mainHandler.removeCallbacks(cooldownRunnable)
+        resendSecondsLeft = 0
+    }
+
+    private fun updateResendLabel() {
+        val link = resendLinkView ?: return
+        if (resendSecondsLeft > 0) {
+            link.text = "Resend in ${resendSecondsLeft}s"
+            link.setTextColor(muted)
+            link.isEnabled = false
+        } else {
+            link.text = "Resend code"
+            link.setTextColor(green)
+            link.isEnabled = true
+        }
+    }
+
+    override fun onDestroy() {
+        stopResendTimer()
+        super.onDestroy()
     }
 
     private fun openDeviceAddGoogleAccount() {
