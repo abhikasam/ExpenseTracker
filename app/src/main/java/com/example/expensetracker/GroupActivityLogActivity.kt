@@ -1,5 +1,6 @@
 package com.example.expensetracker
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -28,8 +29,6 @@ class GroupActivityLogActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_GROUP_ID = "group_id"
         const val EXTRA_GROUP_NAME = "group_name"
-        private const val ADDED_TTL_MILLIS = 24L * 60L * 60L * 1000L
-        private const val EDITED_TTL_MILLIS = 30L * 24L * 60L * 60L * 1000L
     }
 
     private enum class FilterMode { ALL, ADDED, EDITED }
@@ -60,6 +59,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
     private var filterMode: FilterMode = FilterMode.ALL
 
     private lateinit var subtitleText: TextView
+    private lateinit var accessButton: TextView
     private lateinit var chipAll: TextView
     private lateinit var chipAdded: TextView
     private lateinit var chipEdited: TextView
@@ -149,7 +149,29 @@ class GroupActivityLogActivity : AppCompatActivity() {
             titleCol,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(14)
+                marginEnd = dp(8)
             }
+        )
+        accessButton = TextView(this).apply {
+            text = "Access"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(green)
+            gravity = Gravity.CENTER
+            background = rounded(greenBg, 14)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            contentDescription = "Choose who can see activity"
+            setOnClickListener { showAccessDialog() }
+        }
+        topRow.addView(
+            accessButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(44)
+            )
         )
         content.addView(topRow, margins(bottom = 16))
 
@@ -186,8 +208,8 @@ class GroupActivityLogActivity : AppCompatActivity() {
                     finish()
                     return@onSuccess
                 }
-                if (!ExpenseRowUi.isGroupOwner(details.group)) {
-                    Toast.makeText(this, "Only the group owner can view activity.", Toast.LENGTH_SHORT).show()
+                if (!ExpenseRowUi.canViewActivity(details.group)) {
+                    Toast.makeText(this, "You don't have access to view activity.", Toast.LENGTH_SHORT).show()
                     finish()
                     return@onSuccess
                 }
@@ -195,7 +217,20 @@ class GroupActivityLogActivity : AppCompatActivity() {
                 groupName = details.group.name
                 members = details.members
                 families = details.families
-                subtitleText.text = "$groupName · Owner view"
+                val isOwner = ExpenseRowUi.isGroupOwner(details.group)
+                accessButton.visibility = if (isOwner) View.VISIBLE else View.GONE
+                val sharedCount = details.group.activityViewerEmails.count { viewerEmail ->
+                    details.members.any {
+                        it.email?.equals(viewerEmail, ignoreCase = true) == true &&
+                            it.userUid != details.group.ownerUid &&
+                            it.id != details.group.ownerUid
+                    }
+                }
+                subtitleText.text = when {
+                    isOwner && sharedCount > 0 -> "$groupName · Shared with $sharedCount"
+                    isOwner -> "$groupName · Only you"
+                    else -> "$groupName · Shared by owner"
+                }
 
                 allEntries = buildActivityEntries(details.expenses)
                 renderList()
@@ -206,10 +241,65 @@ class GroupActivityLogActivity : AppCompatActivity() {
         }
     }
 
+    private fun showAccessDialog() {
+        val group = currentGroup ?: return
+        if (!ExpenseRowUi.isGroupOwner(group)) return
+        val currentUserEmail = FirebaseAuth.getInstance().currentUser?.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val eligibleMembers = members
+            .filter { member ->
+                val email = member.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                email.isNotBlank() &&
+                    email != currentUserEmail &&
+                    member.userUid != group.ownerUid &&
+                    member.id != group.ownerUid
+            }
+            .distinctBy { it.email!!.trim().lowercase(Locale.ROOT) }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
+
+        if (eligibleMembers.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Who can see activity")
+                .setMessage("Add group members with an email address first so you can share activity access with them.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        val currentViewers = group.activityViewerEmails.map { it.lowercase(Locale.ROOT) }.toSet()
+        val labels = eligibleMembers.map { it.name }.toTypedArray()
+        val checked = BooleanArray(eligibleMembers.size) { index ->
+            eligibleMembers[index].email!!.trim().lowercase(Locale.ROOT) in currentViewers
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Who can see activity")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val selectedEmails = eligibleMembers.indices
+                    .filter { checked[it] }
+                    .map { eligibleMembers[it].email!!.trim().lowercase(Locale.ROOT) }
+                accessButton.isEnabled = false
+                repository.updateActivityViewers(groupId, selectedEmails) { result ->
+                    if (isFinishing || isDestroyed) return@updateActivityViewers
+                    accessButton.isEnabled = true
+                    result.onSuccess {
+                        Toast.makeText(this, "Activity access updated", Toast.LENGTH_SHORT).show()
+                        loadActivity()
+                    }.onFailure { error ->
+                        Log.w("GroupActivityLog", "Failed to update activity viewers", error)
+                        Toast.makeText(this, "Couldn't update activity access.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun buildActivityEntries(expenses: List<Expense>): List<ActivityEntry> {
         val grouped = ExpenseRowUi.groupExpensesForDisplay(expenses)
         val entries = mutableListOf<ActivityEntry>()
-        val now = System.currentTimeMillis()
 
         grouped.forEach { items ->
             val first = items.first()
@@ -232,29 +322,27 @@ class GroupActivityLogActivity : AppCompatActivity() {
                 ?: first
 
             val addedTime = creator.createdAtMillis
-            if (addedTime > 0L && (now - addedTime) <= ADDED_TTL_MILLIS) {
-                val addedActor = ExpenseRowUi.resolveAuditActorName(members, creator.createdByUid, creator.createdByName)
-                entries += ActivityEntry(
-                    key = "add:$keyBase",
-                    isEdited = false,
-                    actorName = addedActor,
-                    timestampMillis = addedTime,
-                    expenseDate = first.date,
-                    category = first.category,
-                    subcategory = subcategory,
-                    note = note,
-                    totalAmount = totalAmount,
-                    typeTag = typeTag,
-                    editCount = 0,
-                    editChanges = emptyList(),
-                    items = items
-                )
-            }
+            val addedActor = ExpenseRowUi.resolveAuditActorName(members, creator.createdByUid, creator.createdByName)
+            entries += ActivityEntry(
+                key = "add:$keyBase",
+                isEdited = false,
+                actorName = addedActor,
+                timestampMillis = addedTime,
+                expenseDate = first.date,
+                category = first.category,
+                subcategory = subcategory,
+                note = note,
+                totalAmount = totalAmount,
+                typeTag = typeTag,
+                editCount = 0,
+                editChanges = emptyList(),
+                items = items
+            )
 
             val editor = items
                 .filter { it.wasEdited }
                 .maxByOrNull { it.updatedAtMillis }
-            if (editor != null && editor.updatedAtMillis > 0L && (now - editor.updatedAtMillis) <= EDITED_TTL_MILLIS) {
+            if (editor != null) {
                 val editedActor = ExpenseRowUi.resolveAuditActorName(members, editor.updatedByUid, editor.updatedByName)
                 val maxEditCount = items.maxOf { it.editCount }
                 entries += ActivityEntry(
@@ -310,7 +398,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
         }
         val addedCount = allEntries.count { !it.isEdited }
         val editedCount = allEntries.count { it.isEdited }
-        summaryCountText.text = "$addedCount added (last 24h) · $editedCount edited (last 30d)"
+        summaryCountText.text = "$addedCount added · $editedCount edited"
 
         listContainer.removeAllViews()
         if (visible.isEmpty()) {
@@ -318,17 +406,17 @@ class GroupActivityLogActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
                 addView(
                     label(
-                        when (filterMode) {
-                            FilterMode.ADDED -> "No expenses added in the last 24 hours"
-                            FilterMode.EDITED -> "No expenses edited in the last 30 days"
-                            FilterMode.ALL -> "No recent activity"
-                        },
+                        if (filterMode == FilterMode.EDITED) "No edited expenses yet" else "No activity yet",
                         15f, ink, true
                     ).apply { gravity = Gravity.CENTER }
                 )
                 addView(
                     label(
-                        "Added entries expire after 24 hours and edited entries after 30 days.",
+                        if (filterMode == FilterMode.EDITED) {
+                            "When someone edits an expense, it will appear here."
+                        } else {
+                            "New and edited expenses in this group will appear here."
+                        },
                         13f, muted, false
                     ).apply {
                         gravity = Gravity.CENTER
@@ -449,8 +537,10 @@ class GroupActivityLogActivity : AppCompatActivity() {
             val displayCategory = categoryChange?.takeIf { it.isNotBlank() } ?: entry.category
             val titleLine = if (!entry.actorName.isNullOrBlank()) {
                 "${entry.actorName} $actionVerb $displayCategory"
+            } else if (entry.isEdited) {
+                "$displayCategory (edited)"
             } else {
-                "$displayCategory (${if (entry.isEdited) "edited" else "added"})"
+                displayCategory
             }
             textCol.addView(label(titleLine, 14f, ink, true).apply {
                 maxLines = 2

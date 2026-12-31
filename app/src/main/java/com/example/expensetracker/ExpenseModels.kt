@@ -20,6 +20,7 @@ data class ExpenseGroup(
     val isMultiFamily: Boolean = false,
     val ownerUid: String = "",
     val memberEmails: List<String> = emptyList(),
+    val activityViewerEmails: List<String> = emptyList(),
     val createdAtMillis: Long = 0L
 )
 

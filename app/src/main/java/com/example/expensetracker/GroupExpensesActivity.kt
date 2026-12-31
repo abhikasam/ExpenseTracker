@@ -38,6 +38,8 @@ class GroupExpensesActivity : AppCompatActivity() {
     private lateinit var groupName: String
     private var isPersonalGroup = false
     private var canDeleteGroup = false
+    private var canViewActivity = false
+    private var activityIconButton: ImageView? = null
 
     companion object {
         const val EXTRA_GROUP_ID = "expense_group_id"
@@ -135,6 +137,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                 groupName = selectedGroup.name
                 isPersonalGroup = selectedGroup.isPersonal
                 canDeleteGroup = !selectedGroup.isPersonal && selectedGroup.ownerUid == currentUser.uid
+                canViewActivity = ExpenseRowUi.canViewActivity(selectedGroup)
                 families = details.families
                 if (!screenCreated) {
                     createScreen()
@@ -323,7 +326,7 @@ class GroupExpensesActivity : AppCompatActivity() {
         groupTitleText = label(groupName, 22f, ink, true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            val reserved = if (canDeleteGroup) 297 else 145
+            val reserved = (if (canDeleteGroup) 245 else 145) + (if (canViewActivity) 52 else 0)
             maxWidth = (resources.displayMetrics.widthPixels - dp(reserved)).coerceAtLeast(dp(72))
         }
         titleRow.addView(
@@ -358,31 +361,31 @@ class GroupExpensesActivity : AppCompatActivity() {
                 marginEnd = dp(4)
             }
         )
-        if (canDeleteGroup) {
-            topRow.addView(ImageView(this).apply {
-                setImageDrawable(
-                    ExpenseSubcategories.iconDrawable(
-                        "M12,8V12L15,14M3,12A9,9 0 1,0 5.64,5.64L3,8M3,3V8H8",
-                        green
-                    )
+        activityIconButton = ImageView(this).apply {
+            setImageDrawable(
+                ExpenseSubcategories.iconDrawable(
+                    "M12,8V12L15,14M3,12A9,9 0 1,0 5.64,5.64L3,8M3,3V8H8",
+                    green
                 )
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(dp(11), dp(11), dp(11), dp(11))
-                background = rounded(Color.rgb(231, 240, 234), 14)
-                contentDescription = "View expense activity"
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    startActivity(
-                        Intent(this@GroupExpensesActivity, GroupActivityLogActivity::class.java)
-                            .putExtra(GroupActivityLogActivity.EXTRA_GROUP_ID, groupId)
-                            .putExtra(GroupActivityLogActivity.EXTRA_GROUP_NAME, groupName)
-                    )
-                }
-            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginStart = dp(8)
-            })
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            background = rounded(Color.rgb(231, 240, 234), 14)
+            contentDescription = "View expense activity"
+            isClickable = true
+            isFocusable = true
+            visibility = if (canViewActivity) View.VISIBLE else View.GONE
+            setOnClickListener {
+                startActivity(
+                    Intent(this@GroupExpensesActivity, GroupActivityLogActivity::class.java)
+                        .putExtra(GroupActivityLogActivity.EXTRA_GROUP_ID, groupId)
+                        .putExtra(GroupActivityLogActivity.EXTRA_GROUP_NAME, groupName)
+                )
+            }
         }
+        topRow.addView(activityIconButton, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+            marginStart = dp(8)
+        })
         topRow.addView(ImageView(this).apply {
             setImageDrawable(
                 ExpenseSubcategories.iconDrawable(

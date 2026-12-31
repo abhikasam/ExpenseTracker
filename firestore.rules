@@ -13,6 +13,7 @@ rules_version = '2';
 //   - isMultiFamily: bool (optional) - true for multi-family / sub-group ratio tracking
 //   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
 //   - memberEmails: list<string> (required, max 100 entries) - lowercased emails of invited members
+//   - activityViewerEmails: list<string> | null (optional, max 100 entries) - lowercased emails allowed by the owner to view activity
 //
 // Subcollection: groups/{groupId}/families
 // Document ID: auto-generated
@@ -166,7 +167,7 @@ service cloud.firestore {
     // ===============================================================
 
     function isValidGroup(data) {
-      return hasOnlyAllowedFields(['name', 'ownerUid', 'isPersonal', 'isMultiFamily', 'createdAt', 'memberEmails']) &&
+      return hasOnlyAllowedFields(['name', 'ownerUid', 'isPersonal', 'isMultiFamily', 'createdAt', 'memberEmails', 'activityViewerEmails']) &&
         hasRequiredFields(['name', 'ownerUid', 'isPersonal', 'createdAt', 'memberEmails']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
@@ -174,7 +175,11 @@ service cloud.firestore {
         (!('isMultiFamily' in data) || data.isMultiFamily == null || data.isMultiFamily is bool) &&
         data.createdAt is timestamp &&
         data.memberEmails is list && data.memberEmails.size() <= 100 &&
-        (data.isPersonal == false || data.memberEmails.size() == 0);
+        (data.isPersonal == false || data.memberEmails.size() == 0) &&
+        (!('activityViewerEmails' in data) || data.activityViewerEmails == null ||
+          (data.activityViewerEmails is list &&
+            data.activityViewerEmails.size() <= 100 &&
+            (data.isPersonal == false || data.activityViewerEmails.size() == 0)));
     }
 
     function isValidFamily(data) {

@@ -69,6 +69,14 @@ internal object ExpenseRowUi {
         return group != null && !group.isPersonal && group.ownerUid == user.uid
     }
 
+    fun canViewActivity(group: ExpenseGroup?): Boolean {
+        val user = FirebaseAuth.getInstance().currentUser ?: return false
+        if (group == null || group.isPersonal) return false
+        if (group.ownerUid == user.uid) return true
+        val email = user.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return email.isNotBlank() && group.activityViewerEmails.any { it.equals(email, ignoreCase = true) }
+    }
+
     fun resolveAuditActorName(
         members: List<GroupMember>,
         uid: String?,
@@ -88,7 +96,7 @@ internal object ExpenseRowUi {
         members: List<GroupMember>,
         items: List<Expense>
     ): String? {
-        if (!isGroupOwner(group) || items.isEmpty()) return null
+        if (!canViewActivity(group) || items.isEmpty()) return null
         val creator = items
             .filter { !it.createdByUid.isNullOrBlank() || !it.createdByName.isNullOrBlank() }
             .minByOrNull { if (it.createdAtMillis > 0L) it.createdAtMillis else Long.MAX_VALUE }
@@ -110,7 +118,7 @@ internal object ExpenseRowUi {
         members: List<GroupMember>,
         items: List<Expense>
     ): String? {
-        if (!isGroupOwner(group) || items.isEmpty()) return null
+        if (!canViewActivity(group) || items.isEmpty()) return null
         val timeFmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
         val lines = mutableListOf<String>()
         val creator = items

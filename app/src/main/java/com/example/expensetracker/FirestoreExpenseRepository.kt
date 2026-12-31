@@ -348,6 +348,23 @@ class FirestoreExpenseRepository(context: Context) {
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
 
+    fun updateActivityViewers(
+        groupId: String,
+        viewerEmails: List<String>,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val cleaned = viewerEmails
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(100)
+        db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .update(FIELD_GROUP_ACTIVITY_VIEWER_EMAILS, cleaned)
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
     fun addFamily(
         groupId: String,
         name: String,
@@ -622,7 +639,13 @@ class FirestoreExpenseRepository(context: Context) {
         batch.delete(memberRef)
         val normalizedEmail = member.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (normalizedEmail.isNotBlank()) {
-            batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayRemove(normalizedEmail))
+            batch.update(
+                groupRef,
+                mapOf(
+                    FIELD_GROUP_MEMBER_EMAILS to FieldValue.arrayRemove(normalizedEmail),
+                    FIELD_GROUP_ACTIVITY_VIEWER_EMAILS to FieldValue.arrayRemove(normalizedEmail)
+                )
+            )
         }
         batch.commit()
             .addOnSuccessListener { onComplete(Result.success(Unit)) }
@@ -1151,6 +1174,7 @@ class FirestoreExpenseRepository(context: Context) {
         monthlyTotal: Double
     ): ExpenseGroup {
         val rawEmails = get(FIELD_GROUP_MEMBER_EMAILS) as? List<*>
+        val rawViewerEmails = get(FIELD_GROUP_ACTIVITY_VIEWER_EMAILS) as? List<*>
         return ExpenseGroup(
             id = id,
             name = getString(FIELD_GROUP_NAME).orEmpty(),
@@ -1160,6 +1184,11 @@ class FirestoreExpenseRepository(context: Context) {
             isMultiFamily = getBoolean(FIELD_GROUP_IS_MULTI_FAMILY) ?: false,
             ownerUid = getString(FIELD_GROUP_OWNER_UID).orEmpty(),
             memberEmails = rawEmails?.filterIsInstance<String>().orEmpty(),
+            activityViewerEmails = rawViewerEmails?.filterIsInstance<String>()
+                ?.map { it.trim().lowercase(Locale.ROOT) }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                .orEmpty(),
             createdAtMillis = getTimestamp(FIELD_GROUP_CREATED_AT)?.toDate()?.time ?: 0L
         )
     }
@@ -1201,6 +1230,7 @@ class FirestoreExpenseRepository(context: Context) {
         const val FIELD_GROUP_IS_MULTI_FAMILY = "isMultiFamily"
         const val FIELD_GROUP_CREATED_AT = "createdAt"
         const val FIELD_GROUP_MEMBER_EMAILS = "memberEmails"
+        const val FIELD_GROUP_ACTIVITY_VIEWER_EMAILS = "activityViewerEmails"
 
         const val FIELD_FAMILY_NAME = "name"
         const val FIELD_FAMILY_NAME_LOWER = "nameLower"
