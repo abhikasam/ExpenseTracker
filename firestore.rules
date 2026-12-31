@@ -183,7 +183,7 @@ service cloud.firestore {
     }
 
     function isValidMember(data) {
-      return hasOnlyAllowedFields(['name', 'nameLower', 'email', 'phone', 'familyId', 'family', 'splitRatio', 'userUid', 'isActive', 'createdAt']) &&
+      return hasOnlyAllowedFields(['name', 'nameLower', 'email', 'phone', 'familyId', 'family', 'splitRatio', 'includeInFamilySplit', 'userUid', 'isActive', 'createdAt']) &&
         hasRequiredFields(['name', 'nameLower', 'isActive', 'createdAt']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 80 &&
@@ -197,6 +197,8 @@ service cloud.firestore {
           (data.family is string && data.family.size() >= 1 && data.family.size() <= 60)) &&
         (!('splitRatio' in data) || data.splitRatio == null ||
           (data.splitRatio is number && data.splitRatio > 0 && data.splitRatio <= 1000)) &&
+        (!('includeInFamilySplit' in data) || data.includeInFamilySplit == null ||
+          data.includeInFamilySplit is bool) &&
         (!('userUid' in data) || data.userUid == null ||
           (data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128)) &&
         data.isActive is bool &&

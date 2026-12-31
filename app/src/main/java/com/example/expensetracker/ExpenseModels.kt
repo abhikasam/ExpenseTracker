@@ -40,6 +40,7 @@ data class GroupMember(
     val familyId: String? = null,
     val family: String? = null,
     val splitRatio: Double = 1.0,
+    val includeInFamilySplit: Boolean = true,
     val contribution: Double,
     val userUid: String? = null,
     val createdAtMillis: Long = 0L

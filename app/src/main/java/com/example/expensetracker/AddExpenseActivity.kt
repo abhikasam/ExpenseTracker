@@ -668,6 +668,9 @@ class AddExpenseActivity : AppCompatActivity() {
             ?: familyBuckets.firstOrNull()?.key
     }
 
+    private fun includedMembersForBucket(bucket: MultiFamilyHelper.FamilyBucket): List<GroupMember> =
+        bucket.members.filter { it.includeInFamilySplit }.ifEmpty { bucket.members }
+
     private fun selectedTargetIdsForBucket(bucket: MultiFamilyHelper.FamilyBucket): List<String> =
         if (bucket.members.isNotEmpty()) {
             bucket.members.filter { splitMemberChecks[it.id]?.isChecked == true }.map { it.id }
@@ -763,7 +766,7 @@ class AddExpenseActivity : AppCompatActivity() {
                     if (bucket.key !in visibleFamilyPayerKeys) return@forEach
                     val famAmt = splitFamilyPayerInputs[bucket.key]?.text?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                     if (famAmt > 0.009 && bucket.members.isNotEmpty()) {
-                        allocateEqualPaise(famAmt, bucket.members).forEach { (mid, amt) ->
+                        allocateEqualPaise(famAmt, includedMembersForBucket(bucket)).forEach { (mid, amt) ->
                             visiblePayerIds.add(mid)
                             splitPayerInputs[mid]?.setText(formatEditableNumber(amt))
                         }
@@ -1053,7 +1056,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 } else if (hasExistingShares) {
                     existingAmountForBucket(bucket, existingSplitSharesByMember) > 0.0
                 } else {
-                    true
+                    bucket.members.isEmpty() || bucket.members.any { it.includeInFamilySplit }
                 }
                 val famCheck = CheckBox(this).apply {
                     buttonTintList = ColorStateList.valueOf(green)
@@ -1119,7 +1122,7 @@ class AddExpenseActivity : AppCompatActivity() {
                         isChecked = if (hasExistingShares) {
                             (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
                         } else {
-                            true
+                            member.includeInFamilySplit
                         }
                         setOnCheckedChangeListener { _, checked ->
                             if (!suppressWatcher) {
@@ -1563,10 +1566,14 @@ class AddExpenseActivity : AppCompatActivity() {
                 val clean = value.coerceAtLeast(0.0)
                 sum += clean
                 val count = bucket.members.size
+                val includedCount = includedMembersForBucket(bucket).size
                 val labelText = when {
                     count == 0 -> "Paid as family"
+                    includedCount == 1 && count > 1 -> "1 of $count included"
                     count == 1 -> "1 member"
+                    clean > 0.0 && includedCount < count -> "$includedCount of $count included · ₹${formatAmount(clean / includedCount)} each paid"
                     clean > 0.0 -> "$count members · ₹${formatAmount(clean / count)} each paid"
+                    includedCount < count -> "$includedCount of $count included · paid equally"
                     else -> "$count members · paid equally"
                 }
                 splitFamilyPayerCalcLabels[bucket.key]?.text = labelText
@@ -1897,7 +1904,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 payerSum += paid
                 if (paid > 0.0) {
                     if (bucket.members.isNotEmpty()) {
-                        allocateEqualPaise(paid, bucket.members).forEach { (memberId, equalAmt) ->
+                        allocateEqualPaise(paid, includedMembersForBucket(bucket)).forEach { (memberId, equalAmt) ->
                             if (equalAmt > 0.0) payers += SplitShare(memberId, equalAmt)
                         }
                     } else if (bucket.family != null) {

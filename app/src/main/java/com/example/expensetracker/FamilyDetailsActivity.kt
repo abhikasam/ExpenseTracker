@@ -277,7 +277,12 @@ class FamilyDetailsActivity : AppCompatActivity() {
         } else {
             "Ratio ${MultiFamilyHelper.formatRatioShort(bucket.effectiveRatio)} (auto)"
         }
-        val countText = "${bucket.members.size} ${if (bucket.members.size == 1) "member" else "members"}"
+        val includedMembers = bucket.members.filter { it.includeInFamilySplit }
+        val countText = if (includedMembers.size < bucket.members.size) {
+            "${bucket.members.size} members (${includedMembers.size} included)"
+        } else {
+            "${bucket.members.size} ${if (bucket.members.size == 1) "member" else "members"}"
+        }
         titleText.text = bucket.name
         subtitleText.text = listOfNotNull(groupName.ifBlank { null }, countText, ratioText).joinToString(" · ")
 
@@ -347,21 +352,19 @@ class FamilyDetailsActivity : AppCompatActivity() {
             )
             balancesCard.visibility = View.GONE
         } else {
-            val memberCount = bucket.members.size
-            val equalFamLevelPaid = famLevelPaid / memberCount
-            val equalOfFamilyPaid = totalFamilyPaid / memberCount
-            val equalOfFamilyShare = totalFamilyShare / memberCount
+            val includedCount = includedMembers.size
+            val equalFamLevelPaid = if (includedCount > 0) famLevelPaid / includedCount else 0.0
+            val equalOfFamilyShare = if (includedCount > 0) totalFamilyShare / includedCount else 0.0
 
-            val outOfPocketNet = linkedMapOf<String, Double>()
-            val afterSettlementNet = linkedMapOf<String, Double>()
+            val shareNet = linkedMapOf<String, Double>()
 
             bucket.members.forEachIndexed { idx, member ->
                 val shownName = ExpenseRowUi.displayMemberName(currentGroup, member)
-                val paidTotal = (directPaidByMember[member.id] ?: 0.0) + equalFamLevelPaid
-                val paidDelta = paidTotal - equalOfFamilyPaid
-                val shareDelta = paidTotal - equalOfFamilyShare
-                outOfPocketNet[member.id] = paidDelta
-                afterSettlementNet[member.id] = shareDelta
+                val isIncluded = member.includeInFamilySplit
+                val paidTotal = (directPaidByMember[member.id] ?: 0.0) + if (isIncluded) equalFamLevelPaid else 0.0
+                val expectedShare = if (isIncluded) equalOfFamilyShare else 0.0
+                val shareDelta = if (includedCount > 0) paidTotal - expectedShare else 0.0
+                shareNet[member.id] = shareDelta
 
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -374,8 +377,8 @@ class FamilyDetailsActivity : AppCompatActivity() {
                     textSize = 13f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
-                    setTextColor(green)
-                    background = rounded(Color.rgb(231, 240, 234), 12)
+                    setTextColor(if (isIncluded) green else muted)
+                    background = rounded(if (isIncluded) Color.rgb(231, 240, 234) else Color.rgb(235, 238, 236), 12)
                 }
                 row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
 
@@ -384,18 +387,25 @@ class FamilyDetailsActivity : AppCompatActivity() {
                     setPadding(dp(10), 0, dp(8), 0)
                 }
                 col.addView(label(shownName, 14f, ink, true))
-                col.addView(
-                    label(
-                        "Equal share of family spend: ₹${formatAmount(equalOfFamilyPaid)} · Fair cost: ₹${formatAmount(equalOfFamilyShare)}",
-                        11f,
-                        muted,
-                        false
+                if (isIncluded && includedCount > 0) {
+                    col.addView(
+                        label(
+                            "Share of ₹${formatAmount(totalFamilyShare)}: ₹${formatAmount(equalOfFamilyShare)}",
+                            11f,
+                            muted,
+                            false
+                        )
                     )
-                )
+                } else if (!isIncluded) {
+                    col.addView(label("Excluded from within-family split", 11f, muted, false))
+                }
                 val statusLine = when {
-                    paidDelta > 0.009 -> "Overpaid by ₹${formatAmount(paidDelta)}" to green
-                    paidDelta < -0.009 -> "Short by ₹${formatAmount(-paidDelta)}" to oweRed
-                    else -> "Even within family" to muted
+                    includedCount == 0 -> "No included members set" to muted
+                    !isIncluded && shareDelta > 0.009 -> "Gets back ₹${formatAmount(shareDelta)}" to green
+                    !isIncluded -> "Excluded" to muted
+                    shareDelta > 0.009 -> "Gets back ₹${formatAmount(shareDelta)}" to green
+                    shareDelta < -0.009 -> "Owes ₹${formatAmount(-shareDelta)}" to oweRed
+                    else -> "Settled" to muted
                 }
                 col.addView(label(statusLine.first, 11.5f, statusLine.second, true))
                 row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -414,27 +424,38 @@ class FamilyDetailsActivity : AppCompatActivity() {
                 membersContainer.addView(row, margins(bottom = if (idx == bucket.members.lastIndex) 0 else 7))
             }
 
-            if (memberCount <= 1) {
+            if (includedCount == 0) {
+                balancesCard.visibility = View.VISIBLE
+                balancesContainer.addView(
+                    label("Edit members in Families to include at least one person in within-family calculations.", 12.5f, muted, false)
+                )
+            } else if (includedCount <= 1 && shareNet.values.none { abs(it) > 0.009 }) {
                 balancesCard.visibility = View.GONE
             } else {
                 balancesCard.visibility = View.VISIBLE
-                val paidSettlements = computeTransfers(outOfPocketNet)
+                val otherFamiliesKey = "__other_families__"
+                val settlementBalances = LinkedHashMap(shareNet)
+                if (abs(familyNet) > 0.009) {
+                    settlementBalances[otherFamiliesKey] = -familyNet
+                }
+                val settlements = computeTransfers(settlementBalances)
                 val sectionBox = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(12), dp(10), dp(12), dp(10))
                     background = rounded(Color.rgb(235, 243, 238), 12, Color.rgb(203, 224, 211))
                 }
                 sectionBox.addView(
-                    label("EQUALIZE WHAT THE FAMILY PAID (₹${formatAmount(equalOfFamilyPaid)} EACH)", 10.5f, green, true),
+                    label("SPLIT OF FAMILY SHARE (₹${formatAmount(equalOfFamilyShare)} EACH)", 10.5f, green, true),
                     margins(bottom = 6)
                 )
-                if (paidSettlements.isEmpty()) {
-                    sectionBox.addView(label("All members paid equally.", 12.5f, muted, false))
+                if (settlements.isEmpty()) {
+                    sectionBox.addView(label("All included members are settled.", 12.5f, muted, false))
                 } else {
-                    paidSettlements.forEachIndexed { idx, (fromId, toId, amt) ->
-                        val fromName = memberNamesMap[fromId] ?: "Unknown"
-                        val toName = memberNamesMap[toId] ?: "Unknown"
-                        val verb = if (fromName == "You") "owe" else "owes"
+                    settlements.forEachIndexed { idx, (fromId, toId, amt) ->
+                        val fromName = if (fromId == otherFamiliesKey) "Other families" else (memberNamesMap[fromId] ?: "Unknown")
+                        val toName = if (toId == otherFamiliesKey) "other families" else (memberNamesMap[toId] ?: "Unknown")
+                        val verb = if (fromName == "You" || fromId == otherFamiliesKey) "owe" else "owes"
+                        val amtColor = if (fromId == otherFamiliesKey) green else oweRed
                         val lineRow = LinearLayout(this).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
@@ -443,31 +464,27 @@ class FamilyDetailsActivity : AppCompatActivity() {
                             label("$fromName $verb $toName", 13f, ink, false),
                             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                         )
-                        lineRow.addView(label("₹${formatAmount(amt)}", 13f, oweRed, true))
-                        sectionBox.addView(lineRow, margins(bottom = if (idx == paidSettlements.lastIndex) 0 else 4))
+                        lineRow.addView(label("₹${formatAmount(amt)}", 13f, amtColor, true))
+                        sectionBox.addView(lineRow, margins(bottom = if (idx == settlements.lastIndex) 0 else 4))
                     }
                 }
                 balancesContainer.addView(sectionBox, margins(bottom = if (abs(familyNet) > 0.009) 10 else 0))
 
                 if (abs(familyNet) > 0.009) {
-                    val afterNote = LinearLayout(this).apply {
+                    val noteBox = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         setPadding(dp(12), dp(10), dp(12), dp(10))
                         background = rounded(Color.rgb(244, 247, 244), 12, line)
                     }
-                    afterNote.addView(
-                        label("AFTER OTHER FAMILIES SETTLE (₹${formatAmount(equalOfFamilyShare)} EACH)", 10.5f, muted, true),
-                        margins(bottom = 5)
-                    )
-                    val directionText = if (familyNet > 0.009) {
+                    val noteText = if (familyNet > 0.009) {
                         "Other families owe ${bucket.name} ₹${formatAmount(familyNet)}. " +
-                            "Once collected, each member's true cost is ₹${formatAmount(equalOfFamilyShare)}."
+                            "Including that, each included member pays ₹${formatAmount(equalOfFamilyShare)} total."
                     } else {
                         "${bucket.name} owes other families ₹${formatAmount(-familyNet)}. " +
-                            "Splitting that equally (1:1) adds ₹${formatAmount((-familyNet) / memberCount)} per member."
+                            "Each included member's total share is ₹${formatAmount(equalOfFamilyShare)}."
                     }
-                    afterNote.addView(label(directionText, 12f, ink, false))
-                    balancesContainer.addView(afterNote)
+                    noteBox.addView(label(noteText, 12f, ink, false))
+                    balancesContainer.addView(noteBox)
                 }
             }
         }

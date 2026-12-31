@@ -101,12 +101,7 @@ class FirestoreExpenseRepository(context: Context) {
             FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
         )
         if (isMultiFamily) {
-            val firstName = creatorName.substringBefore(' ').trim().ifBlank { "My" }
-            val defaultFamilyName = if (firstName.equals("You", ignoreCase = true) || firstName.equals("My", ignoreCase = true)) {
-                "My Family"
-            } else {
-                "$firstName's Family"
-            }
+            val defaultFamilyName = "My Family"
             val familyRef = safeGroupRef.collection(COLLECTION_FAMILIES).document()
             batch.set(
                 familyRef,
@@ -267,6 +262,7 @@ class FirestoreExpenseRepository(context: Context) {
                         familyId = doc.getString(FIELD_MEMBER_FAMILY_ID)?.takeIf { it.isNotBlank() },
                         family = doc.getString(FIELD_MEMBER_FAMILY)?.takeIf { it.isNotBlank() },
                         splitRatio = (doc.getDouble(FIELD_MEMBER_SPLIT_RATIO) ?: 1.0).takeIf { it > 0.0 } ?: 1.0,
+                        includeInFamilySplit = doc.getBoolean(FIELD_MEMBER_INCLUDE_IN_FAMILY_SPLIT) ?: true,
                         contribution = contributionsByMember[doc.id] ?: 0.0,
                         userUid = doc.getString(FIELD_MEMBER_USER_UID),
                         createdAtMillis = doc.getTimestamp(FIELD_MEMBER_CREATED_AT)?.toDate()?.time ?: 0L
@@ -459,6 +455,7 @@ class FirestoreExpenseRepository(context: Context) {
         familyId: String? = null,
         family: String? = null,
         splitRatio: Double = 1.0,
+        includeInFamilySplit: Boolean = true,
         onComplete: (Result<Unit>) -> Unit
     ) {
         val normalizedEmail = email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
@@ -538,6 +535,7 @@ class FirestoreExpenseRepository(context: Context) {
                         FIELD_MEMBER_FAMILY_ID to trimmedFamilyId,
                         FIELD_MEMBER_FAMILY to trimmedFamily,
                         FIELD_MEMBER_SPLIT_RATIO to safeRatio,
+                        FIELD_MEMBER_INCLUDE_IN_FAMILY_SPLIT to includeInFamilySplit,
                         FIELD_MEMBER_USER_UID to resolvedUid,
                         FIELD_MEMBER_ACTIVE to true,
                         FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
@@ -564,6 +562,7 @@ class FirestoreExpenseRepository(context: Context) {
         newFamilyId: String? = member.familyId,
         newFamily: String? = member.family,
         newSplitRatio: Double = member.splitRatio,
+        newIncludeInFamilySplit: Boolean = member.includeInFamilySplit,
         onComplete: (Result<Unit>) -> Unit
     ) {
         val trimmedName = newName.trim()
@@ -586,6 +585,7 @@ class FirestoreExpenseRepository(context: Context) {
                 FIELD_MEMBER_FAMILY_ID to trimmedFamilyId,
                 FIELD_MEMBER_FAMILY to trimmedFamily,
                 FIELD_MEMBER_SPLIT_RATIO to safeRatio,
+                FIELD_MEMBER_INCLUDE_IN_FAMILY_SPLIT to newIncludeInFamilySplit,
                 FIELD_MEMBER_ACTIVE to true
             )
         )
@@ -1156,6 +1156,7 @@ class FirestoreExpenseRepository(context: Context) {
         const val FIELD_MEMBER_FAMILY_ID = "familyId"
         const val FIELD_MEMBER_FAMILY = "family"
         const val FIELD_MEMBER_SPLIT_RATIO = "splitRatio"
+        const val FIELD_MEMBER_INCLUDE_IN_FAMILY_SPLIT = "includeInFamilySplit"
         const val FIELD_MEMBER_USER_UID = "userUid"
         const val FIELD_MEMBER_ACTIVE = "isActive"
         const val FIELD_MEMBER_CREATED_AT = "createdAt"

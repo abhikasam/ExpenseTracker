@@ -1,10 +1,13 @@
 package com.example.expensetracker
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
@@ -12,6 +15,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -34,6 +38,29 @@ import com.google.firebase.auth.GoogleAuthProvider
 class AuthActivity : AppCompatActivity() {
     private lateinit var auth: FirebaseAuth
     private var addGoogleAccountAction: Button? = null
+    private var pendingSignInAfterAddAccount = false
+
+    private val addAccountLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (isFinishing || isDestroyed) return@registerForActivityResult
+        if (pendingSignInAfterAddAccount) {
+            pendingSignInAfterAddAccount = false
+            if (result.resultCode == RESULT_OK) {
+                showSignIn(
+                    message = "Google account added — tap Continue with Google to sign in.",
+                    messageIsError = false
+                )
+                beginAddGoogleAccount()
+            } else {
+                showSignIn(
+                    message = "Add a Google account on this device, then tap Continue with Google.",
+                    messageIsError = false,
+                    showAddAccountButton = true
+                )
+            }
+        }
+    }
 
     private val ink = Color.rgb(32, 47, 43)
     private val muted = Color.rgb(111, 126, 120)
@@ -68,7 +95,11 @@ class AuthActivity : AppCompatActivity() {
         }
     }
 
-    private fun showSignIn(message: String? = null, messageIsError: Boolean = true) {
+    private fun showSignIn(
+        message: String? = null,
+        messageIsError: Boolean = true,
+        showAddAccountButton: Boolean = false
+    ) {
         val root = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(canvas)
@@ -104,6 +135,20 @@ class AuthActivity : AppCompatActivity() {
             ).apply { gravity = Gravity.CENTER }, margins(bottom = 16))
         }
 
+        if (showAddAccountButton) {
+            val openAddAccountButton = Button(this).apply {
+                text = "Add Google account"
+                isAllCaps = false
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+                background = rounded(green, 14)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setOnClickListener { openDeviceAddGoogleAccount() }
+            }
+            content.addView(openAddAccountButton, margins(bottom = 10))
+        }
+
         addGoogleAccountAction = Button(this).apply {
             text = "Continue with Google"
             isAllCaps = false
@@ -121,6 +166,31 @@ class AuthActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
         setContentView(root)
+    }
+
+    private fun openDeviceAddGoogleAccount() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_ADD_ACCOUNT).apply {
+                putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
+            },
+            Intent(Settings.ACTION_ADD_ACCOUNT),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                pendingSignInAfterAddAccount = true
+                addAccountLauncher.launch(intent)
+                return
+            } catch (error: ActivityNotFoundException) {
+                Log.w("AuthActivity", "Device cannot handle ${intent.action}", error)
+            }
+        }
+        pendingSignInAfterAddAccount = false
+        showSignIn(
+            message = "Open Android Settings → Accounts to add a Google account, then try again.",
+            messageIsError = true,
+            showAddAccountButton = false
+        )
     }
 
     private fun beginAddGoogleAccount() {
@@ -155,17 +225,25 @@ class AuthActivity : AppCompatActivity() {
                 }
 
                 override fun onError(error: GetCredentialException) {
+                    if (isFinishing || isDestroyed) return
                     if (error is GetCredentialCancellationException) {
                         setGoogleButtonEnabled(true)
                         return
                     }
                     Log.w("AuthActivity", "Google account picker failed: ${error.type}", error)
-                    val message = if (error is NoCredentialException) {
-                        "Google didn't find another account. Add one in Android Settings under Passwords & accounts, then try again."
+                    if (error is NoCredentialException) {
+                        showSignIn(
+                            message = "No Google account is signed in on this device. Add a Google account to continue.",
+                            messageIsError = true,
+                            showAddAccountButton = true
+                        )
                     } else {
-                        "Google couldn't open account sign-in. Check Google Play services and try again."
+                        showSignIn(
+                            message = "Google couldn't open account sign-in. Check Google Play services or add a Google account and try again.",
+                            messageIsError = true,
+                            showAddAccountButton = true
+                        )
                     }
-                    showSignIn(message)
                 }
             }
         )

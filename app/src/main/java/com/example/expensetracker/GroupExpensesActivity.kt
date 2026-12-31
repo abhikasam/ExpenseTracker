@@ -17,6 +17,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -563,6 +564,9 @@ class GroupExpensesActivity : AppCompatActivity() {
                 setPadding(dp(10), 0, dp(8), 0)
             }
             nameColumn.addView(label(shownName, 14f, ink, true))
+            if (isMultiFamilyGroup && !member.includeInFamilySplit) {
+                nameColumn.addView(label("Excluded from family split", 11f, muted, false))
+            }
             if (missingEmail && !member.phone.isNullOrBlank()) {
                 nameColumn.addView(label(member.phone, 11f, muted, false))
             }
@@ -573,7 +577,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                 nameColumn.addView(label("Gets back ₹${formatAmount(net)}", 11f, green, true))
             }
             row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (missingEmail && canDeleteGroup) {
+            if (canDeleteGroup && (missingEmail || isMultiFamilyGroup)) {
                 row.addView(ImageView(this).apply {
                     setImageDrawable(ExpenseSubcategories.iconDrawable(pencilPath, green))
                     scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1025,6 +1029,14 @@ class GroupExpensesActivity : AppCompatActivity() {
             "Email address (optional)",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         )
+        val isMultiFamilyGroup = currentGroup?.isMultiFamily == true
+        val includeCheck = CheckBox(this).apply {
+            text = "Include in within-family calculations"
+            textSize = 13.5f
+            setTextColor(ink)
+            buttonTintList = android.content.res.ColorStateList.valueOf(green)
+            isChecked = true
+        }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
@@ -1033,7 +1045,16 @@ class GroupExpensesActivity : AppCompatActivity() {
             }
             addView(nameInput, margins(bottom = 8))
             addView(phoneInput, margins(bottom = 8))
-            addView(emailInput, matchWrap())
+            addView(emailInput, if (isMultiFamilyGroup) margins(bottom = 8) else matchWrap())
+            if (isMultiFamilyGroup) {
+                addView(includeCheck, matchWrap())
+                addView(
+                    label("Uncheck for kids or dependents who shouldn't owe a share inside the family.", 11.5f, muted, false).apply {
+                        setPadding(dp(32), 0, 0, 0)
+                    },
+                    matchWrap()
+                )
+            }
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (!preselectedFamilyName.isNullOrBlank()) "Add member" else "Add person")
@@ -1089,7 +1110,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                             phone = phone.ifBlank { null },
                             familyId = preselectedFamilyId,
                             family = preselectedFamilyName,
-                            splitRatio = 1.0
+                            splitRatio = 1.0,
+                            includeInFamilySplit = if (isMultiFamilyGroup) includeCheck.isChecked else true
                         ) { result ->
                             if (isFinishing || isDestroyed) return@addMember
                             result.onSuccess {
@@ -1141,15 +1163,32 @@ class GroupExpensesActivity : AppCompatActivity() {
             "Email address (optional)",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         ).apply { member.email?.let { setText(it) } }
+        val isMultiFamilyGroup = currentGroup?.isMultiFamily == true
+        val includeCheck = CheckBox(this).apply {
+            text = "Include in within-family calculations"
+            textSize = 13.5f
+            setTextColor(ink)
+            buttonTintList = android.content.res.ColorStateList.valueOf(green)
+            isChecked = member.includeInFamilySplit
+        }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
-            if (currentGroup?.isMultiFamily == true && !member.family.isNullOrBlank()) {
+            if (isMultiFamilyGroup && !member.family.isNullOrBlank()) {
                 addView(label("Family: ${member.family} (1:1 inside)", 12f, green, true), margins(bottom = 8))
             }
             addView(nameInput, margins(bottom = 8))
             addView(phoneInput, margins(bottom = 8))
-            addView(emailInput, matchWrap())
+            addView(emailInput, if (isMultiFamilyGroup) margins(bottom = 8) else matchWrap())
+            if (isMultiFamilyGroup) {
+                addView(includeCheck, matchWrap())
+                addView(
+                    label("Uncheck for kids or dependents who shouldn't owe a share inside the family.", 11.5f, muted, false).apply {
+                        setPadding(dp(32), 0, 0, 0)
+                    },
+                    matchWrap()
+                )
+            }
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Edit person")
@@ -1189,7 +1228,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                             newPhone = newPhone.ifBlank { null },
                             newFamilyId = member.familyId,
                             newFamily = member.family,
-                            newSplitRatio = 1.0
+                            newSplitRatio = 1.0,
+                            newIncludeInFamilySplit = if (isMultiFamilyGroup) includeCheck.isChecked else member.includeInFamilySplit
                         ) { result ->
                             if (isFinishing || isDestroyed) return@updateMember
                             result.onSuccess {
