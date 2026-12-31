@@ -46,6 +46,12 @@
             android:name=".GroupActivityLogActivity"
             android:exported="false" />
         <activity
+            android:name=".ExpenseDetailsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ExpenseHistoryActivity"
+            android:exported="false" />
+        <activity
             android:name=".SettleUpActivity"
             android:exported="false" />
     </application>

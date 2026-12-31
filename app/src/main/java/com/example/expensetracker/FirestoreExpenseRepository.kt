@@ -115,7 +115,7 @@ class FirestoreExpenseRepository(context: Context) {
             FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
         )
         if (isMultiFamily) {
-            val defaultFamilyName = "My Family"
+            val defaultFamilyName = "Group 1"
             val familyRef = safeGroupRef.collection(COLLECTION_FAMILIES).document()
             batch.set(
                 familyRef,
@@ -179,7 +179,21 @@ class FirestoreExpenseRepository(context: Context) {
                                 .filter { it.getBoolean(FIELD_EXPENSE_IS_SETTLEMENT) != true }
                             val totalSpent = expenseDocs
                                 .sumOf { it.getDouble(FIELD_EXPENSE_AMOUNT) ?: 0.0 }
-                            doc.toExpenseGroup(expenseDocs.size, totalSpent)
+                            val monthDocs = expenseDocs.filter {
+                                it.getString(FIELD_EXPENSE_DATE)?.startsWith(monthPrefix) == true
+                            }
+                            val thisMonthTotal = monthDocs
+                                .sumOf { it.getDouble(FIELD_EXPENSE_AMOUNT) ?: 0.0 }
+                            val lastExpenseDate = expenseDocs
+                                .mapNotNull { it.getString(FIELD_EXPENSE_DATE)?.takeIf { d -> d.isNotBlank() } }
+                                .maxOrNull()
+                            doc.toExpenseGroup(
+                                expenseCount = expenseDocs.size,
+                                monthlyTotal = totalSpent,
+                                thisMonthTotal = thisMonthTotal,
+                                thisMonthExpenseCount = monthDocs.size,
+                                lastExpenseDate = lastExpenseDate
+                            )
                         }.sortedWith(
                             compareByDescending<ExpenseGroup> { it.isPersonal }
                                 .thenByDescending { it.createdAtMillis }
@@ -801,7 +815,21 @@ class FirestoreExpenseRepository(context: Context) {
             .mapValues { it.value.toMutableList() }
             .toMutableMap()
         val actor = currentActor()
-        val sanitizedChanges = sanitizeEditChanges(editChanges)
+        val nowMillis = System.currentTimeMillis()
+        val historySource = existingExpenses.maxByOrNull { it.updatedAtMillis }
+        val mergedHistory = if (editChanges.isNotEmpty()) {
+            sanitizeEditChanges(
+                ExpenseRowUi.mergeEditHistory(
+                    existing = historySource,
+                    newChanges = editChanges,
+                    actorUid = actor.uid,
+                    actorName = actor.name,
+                    timestampMillis = nowMillis
+                )
+            )
+        } else {
+            emptyList()
+        }
         val cleanPaymentMethod = paymentMethod?.trim()?.take(40)?.takeIf { it.isNotBlank() }
         val batch = db.batch()
 
@@ -827,8 +855,8 @@ class FirestoreExpenseRepository(context: Context) {
                     FIELD_EXPENSE_EDIT_COUNT to (existingDoc.editCount + 1),
                     FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
                 )
-                if (sanitizedChanges.isNotEmpty()) {
-                    updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = sanitizedChanges
+                if (mergedHistory.isNotEmpty()) {
+                    updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = mergedHistory
                 }
                 batch.update(expensesRef.document(existingDoc.id), updateData)
             } else {
@@ -852,8 +880,8 @@ class FirestoreExpenseRepository(context: Context) {
                     FIELD_EXPENSE_CREATED_AT to FieldValue.serverTimestamp(),
                     FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
                 )
-                if (sanitizedChanges.isNotEmpty()) {
-                    newData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = sanitizedChanges
+                if (mergedHistory.isNotEmpty()) {
+                    newData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = mergedHistory
                 }
                 batch.set(expensesRef.document(), newData)
             }
@@ -893,7 +921,21 @@ class FirestoreExpenseRepository(context: Context) {
         val sharesPayload = splitShares.toFirestoreShares()
         val payersPayload = splitPayers.toFirestoreShares()
         val actor = currentActor()
-        val sanitizedChanges = sanitizeEditChanges(editChanges)
+        val nowMillis = System.currentTimeMillis()
+        val historySource = existingExpenses.maxByOrNull { it.updatedAtMillis } ?: keeper
+        val mergedHistory = if (editChanges.isNotEmpty()) {
+            sanitizeEditChanges(
+                ExpenseRowUi.mergeEditHistory(
+                    existing = historySource,
+                    newChanges = editChanges,
+                    actorUid = actor.uid,
+                    actorName = actor.name,
+                    timestampMillis = nowMillis
+                )
+            )
+        } else {
+            emptyList()
+        }
         val cleanPaymentMethod = paymentMethod?.trim()?.take(40)?.takeIf { it.isNotBlank() }
         val batch = db.batch()
         if (keeper != null) {
@@ -915,8 +957,8 @@ class FirestoreExpenseRepository(context: Context) {
                 FIELD_EXPENSE_EDIT_COUNT to (keeper.editCount + 1),
                 FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
             )
-            if (sanitizedChanges.isNotEmpty()) {
-                updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = sanitizedChanges
+            if (mergedHistory.isNotEmpty()) {
+                updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = mergedHistory
             }
             batch.update(expensesRef.document(keeper.id), updateData)
             existingExpenses.filter { it.id != keeper.id }.forEach { obsolete ->
@@ -1009,7 +1051,20 @@ class FirestoreExpenseRepository(context: Context) {
     ) {
         val typeToSave = expense.resolvedType
         val actor = currentActor()
-        val sanitizedChanges = sanitizeEditChanges(editChanges)
+        val nowMillis = System.currentTimeMillis()
+        val mergedHistory = if (editChanges.isNotEmpty()) {
+            sanitizeEditChanges(
+                ExpenseRowUi.mergeEditHistory(
+                    existing = expense,
+                    newChanges = editChanges,
+                    actorUid = actor.uid,
+                    actorName = actor.name,
+                    timestampMillis = nowMillis
+                )
+            )
+        } else {
+            emptyList()
+        }
         val cleanPaymentMethod = expense.paymentMethod?.trim()?.take(40)?.takeIf { it.isNotBlank() }
         val updateData = mutableMapOf<String, Any?>(
             FIELD_EXPENSE_PAID_BY_MEMBER_ID to expense.paidByMemberId,
@@ -1036,8 +1091,8 @@ class FirestoreExpenseRepository(context: Context) {
             FIELD_EXPENSE_EDIT_COUNT to (expense.editCount + 1),
             FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
         )
-        if (sanitizedChanges.isNotEmpty()) {
-            updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = sanitizedChanges
+        if (mergedHistory.isNotEmpty()) {
+            updateData[FIELD_EXPENSE_LAST_EDIT_CHANGES] = mergedHistory
         }
         db.collection(COLLECTION_GROUPS)
             .document(expense.groupId)
@@ -1069,6 +1124,36 @@ class FirestoreExpenseRepository(context: Context) {
         val batch = db.batch()
         expenseIds.take(MAX_BATCH_SIZE).forEach { id ->
             batch.delete(expensesRef.document(id))
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun updateEditHistory(
+        groupId: String,
+        expenseIds: List<String>,
+        encodedHistory: List<String>,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        if (expenseIds.isEmpty()) {
+            onComplete(Result.success(Unit))
+            return
+        }
+        val expensesRef = db.collection(COLLECTION_GROUPS)
+            .document(groupId)
+            .collection(COLLECTION_EXPENSES)
+        val actor = currentActor()
+        val sanitized = sanitizeEditChanges(encodedHistory)
+        val payload = mapOf<String, Any?>(
+            FIELD_EXPENSE_LAST_EDIT_CHANGES to sanitized,
+            FIELD_EXPENSE_UPDATED_BY_UID to actor.uid,
+            FIELD_EXPENSE_UPDATED_BY_NAME to actor.name,
+            FIELD_EXPENSE_UPDATED_AT to FieldValue.serverTimestamp()
+        )
+        val batch = db.batch()
+        expenseIds.take(MAX_BATCH_SIZE).forEach { id ->
+            batch.update(expensesRef.document(id), payload)
         }
         batch.commit()
             .addOnSuccessListener { onComplete(Result.success(Unit)) }
@@ -1250,7 +1335,10 @@ class FirestoreExpenseRepository(context: Context) {
 
     private fun DocumentSnapshot.toExpenseGroup(
         expenseCount: Int,
-        monthlyTotal: Double
+        monthlyTotal: Double,
+        thisMonthTotal: Double = 0.0,
+        thisMonthExpenseCount: Int = 0,
+        lastExpenseDate: String? = null
     ): ExpenseGroup {
         val rawEmails = get(FIELD_GROUP_MEMBER_EMAILS) as? List<*>
         val rawViewerEmails = get(FIELD_GROUP_ACTIVITY_VIEWER_EMAILS) as? List<*>
@@ -1268,7 +1356,10 @@ class FirestoreExpenseRepository(context: Context) {
                 ?.filter { it.isNotBlank() }
                 ?.distinct()
                 .orEmpty(),
-            createdAtMillis = getTimestamp(FIELD_GROUP_CREATED_AT)?.toDate()?.time ?: 0L
+            createdAtMillis = getTimestamp(FIELD_GROUP_CREATED_AT)?.toDate()?.time ?: 0L,
+            thisMonthTotal = thisMonthTotal,
+            thisMonthExpenseCount = thisMonthExpenseCount,
+            lastExpenseDate = lastExpenseDate
         )
     }
 
@@ -1357,7 +1448,7 @@ class FirestoreExpenseRepository(context: Context) {
     }
 
     private fun sanitizeEditChanges(changes: List<String>): List<String> =
-        changes.map { it.trim().take(240) }.filter { it.isNotEmpty() }.take(20)
+        changes.map { it.trim().take(1500) }.filter { it.isNotEmpty() }.take(20)
 
     private data class AuditActor(val uid: String?, val name: String?)
 

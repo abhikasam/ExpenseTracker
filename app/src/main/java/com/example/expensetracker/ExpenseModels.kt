@@ -7,7 +7,6 @@ internal val expenseCategories = listOf(
     "Bills",
     "Health",
     "Entertainment",
-    "Home Utilities",
     "Other"
 )
 
@@ -21,7 +20,10 @@ data class ExpenseGroup(
     val ownerUid: String = "",
     val memberEmails: List<String> = emptyList(),
     val activityViewerEmails: List<String> = emptyList(),
-    val createdAtMillis: Long = 0L
+    val createdAtMillis: Long = 0L,
+    val thisMonthTotal: Double = 0.0,
+    val thisMonthExpenseCount: Int = 0,
+    val lastExpenseDate: String? = null
 )
 
 data class GroupFamily(
@@ -55,6 +57,13 @@ const val EXPENSE_TYPE_SPLIT = "split"
 data class SplitShare(
     val memberId: String,
     val amount: Double
+)
+
+data class EditHistoryEntry(
+    val timestampMillis: Long,
+    val actorUid: String?,
+    val actorName: String?,
+    val changes: List<String>
 )
 
 data class Expense(

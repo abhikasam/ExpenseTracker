@@ -6,12 +6,14 @@ import android.app.DatePickerDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.text.SimpleDateFormat
@@ -125,9 +127,9 @@ internal object ExpenseDateFilter {
         private var initialized = false
         private var scrollView: HorizontalScrollView? = null
         private val chipViews = linkedMapOf<Mode, TextView>()
-        private val green = Color.rgb(40, 92, 73)
-        private val ink = Color.rgb(32, 47, 43)
-        private val line = Color.rgb(229, 235, 231)
+        private val green get() = AppTheme.current.primary
+        private val ink get() = AppTheme.current.ink
+        private val line get() = AppTheme.current.line
 
         private fun ensureBuilt() {
             if (initialized) return
@@ -219,7 +221,7 @@ internal object ExpenseDateFilter {
             chipViews.forEach { (mode, chip) ->
                 val active = currentFilter.mode == mode
                 val hasMatching = when (mode) {
-                    Mode.ALL_TIME, Mode.CUSTOM_RANGE -> true
+                    Mode.ALL_TIME, Mode.THIS_MONTH, Mode.CUSTOM_RANGE -> true
                     else -> expenses.any { Filter(mode = mode).matches(it.date) }
                 }
                 val visible = active || hasMatching
@@ -233,7 +235,7 @@ internal object ExpenseDateFilter {
                     chip.text = mode.chipText(currentFilter)
                     chip.setTextColor(if (active) Color.WHITE else ink)
                     chip.background = GradientDrawable().apply {
-                        setColor(if (active) green else Color.WHITE)
+                        setColor(if (active) green else AppTheme.current.surface)
                         cornerRadius = dp(activity, 20).toFloat()
                         if (!active) setStroke(dp(activity, 1), line)
                     }
@@ -259,41 +261,77 @@ internal object ExpenseDateFilter {
         val endCal = existing.endDate?.let { parseIsoDate(it) }
             ?: Calendar.getInstance()
 
-        val green = Color.rgb(40, 92, 73)
-        val ink = Color.rgb(32, 47, 43)
-        val muted = Color.rgb(111, 126, 120)
-        val line = Color.rgb(229, 235, 231)
+        val palette = AppTheme.palette(activity)
+        val green = palette.primary
+        val accent = palette.primaryText
+        val ink = palette.ink
+        val muted = palette.muted
+        val line = palette.line
+        val surface = palette.surface
+        val canvas = palette.canvas
 
-        fun dateField(cal: Calendar): TextView = TextView(activity).apply {
-            text = displayFmt.format(cal.time)
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ink)
-            setPadding(dp(activity, 13), dp(activity, 12), dp(activity, 13), dp(activity, 12))
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(247, 249, 247))
-                cornerRadius = dp(activity, 12).toFloat()
-                setStroke(dp(activity, 1), line)
+        val calendarPath = "M7,3V6M17,3V6M4,9H20M5,5H19A1,1 0 0,1 20,6V20A1,1 0 0,1 19,21H5A1,1 0 0,1 4,20V6A1,1 0 0,1 5,5Z"
+        val chevronPath = "M6,9L12,15L18,9"
+
+        fun dateField(cal: Calendar): Pair<LinearLayout, TextView> {
+            val valueText = TextView(activity).apply {
+                text = displayFmt.format(cal.time)
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ink)
             }
-            isClickable = true
-            isFocusable = true
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(activity, 48)
+                setPadding(dp(activity, 13), dp(activity, 10), dp(activity, 13), dp(activity, 10))
+                background = GradientDrawable().apply {
+                    setColor(canvas)
+                    cornerRadius = dp(activity, 14).toFloat()
+                    setStroke(dp(activity, 1), line)
+                }
+                isClickable = true
+                isFocusable = true
+                addView(
+                    ImageView(activity).apply {
+                        setImageDrawable(ExpenseSubcategories.iconDrawable(calendarPath, accent))
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    },
+                    LinearLayout.LayoutParams(dp(activity, 17), dp(activity, 17)).apply {
+                        marginEnd = dp(activity, 10)
+                    }
+                )
+                addView(valueText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(
+                    ImageView(activity).apply {
+                        setImageDrawable(ExpenseSubcategories.iconDrawable(chevronPath, muted))
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    },
+                    LinearLayout.LayoutParams(dp(activity, 15), dp(activity, 15)).apply {
+                        marginStart = dp(activity, 8)
+                    }
+                )
+            }
+            return row to valueText
         }
 
-        val startText = dateField(startCal)
-        val endText = dateField(endCal)
+        val (startRow, startText) = dateField(startCal)
+        val (endRow, endText) = dateField(endCal)
         val errorText = TextView(activity).apply {
             textSize = 12f
-            setTextColor(Color.rgb(176, 49, 57))
-            setPadding(0, dp(activity, 8), 0, 0)
+            setTextColor(palette.dangerText)
+            setPadding(0, dp(activity, 6), 0, 0)
+            visibility = View.GONE
         }
 
-        startText.setOnClickListener {
+        startRow.setOnClickListener {
             DatePickerDialog(
                 activity,
                 { _, y, m, d ->
                     startCal.set(y, m, d)
                     startText.text = displayFmt.format(startCal.time)
                     errorText.text = ""
+                    errorText.visibility = View.GONE
                 },
                 startCal.get(Calendar.YEAR),
                 startCal.get(Calendar.MONTH),
@@ -303,13 +341,14 @@ internal object ExpenseDateFilter {
             }.show()
         }
 
-        endText.setOnClickListener {
+        endRow.setOnClickListener {
             DatePickerDialog(
                 activity,
                 { _, y, m, d ->
                     endCal.set(y, m, d)
                     endText.text = displayFmt.format(endCal.time)
                     errorText.text = ""
+                    errorText.visibility = View.GONE
                 },
                 endCal.get(Calendar.YEAR),
                 endCal.get(Calendar.MONTH),
@@ -320,46 +359,124 @@ internal object ExpenseDateFilter {
         }
 
         fun lbl(t: String) = TextView(activity).apply {
-            text = t
-            textSize = 12f
+            text = t.uppercase(Locale.getDefault())
+            textSize = 10.5f
+            letterSpacing = 0.07f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(muted)
-            setPadding(0, 0, 0, dp(activity, 4))
+            setPadding(0, 0, 0, dp(activity, 5))
         }
+
+        lateinit var dialog: AlertDialog
 
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(activity, 20), dp(activity, 10), dp(activity, 20), 0)
+            setPadding(dp(activity, 20), dp(activity, 20), dp(activity, 20), dp(activity, 18))
+            background = GradientDrawable().apply {
+                setColor(surface)
+                cornerRadius = dp(activity, 22).toFloat()
+                setStroke(dp(activity, 1), line)
+            }
+            addView(
+                TextView(activity).apply {
+                    text = "Custom date range"
+                    textSize = 19f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(ink)
+                }
+            )
+            addView(
+                TextView(activity).apply {
+                    text = "Choose start and end dates to filter expenses."
+                    textSize = 12.5f
+                    setTextColor(muted)
+                    setPadding(0, dp(activity, 3), 0, dp(activity, 16))
+                }
+            )
             addView(lbl("From date"))
-            addView(startText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(activity, 12)
-            })
+            addView(
+                startRow,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(activity, 12) }
+            )
             addView(lbl("To date"))
-            addView(endText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(
+                endRow,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
             addView(errorText)
+
+            val buttonRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(0, dp(activity, 18), 0, 0)
+                addView(
+                    TextView(activity).apply {
+                        text = "Cancel"
+                        textSize = 14f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(muted)
+                        setPadding(dp(activity, 16), dp(activity, 10), dp(activity, 16), dp(activity, 10))
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { dialog.dismiss() }
+                    },
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(activity, 6) }
+                )
+                addView(
+                    TextView(activity).apply {
+                        text = "Apply"
+                        textSize = 14f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(activity, 22), dp(activity, 11), dp(activity, 22), dp(activity, 11))
+                        background = GradientDrawable().apply {
+                            setColor(green)
+                            cornerRadius = dp(activity, 14).toFloat()
+                        }
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            val startStr = storageFmt.format(startCal.time)
+                            val endStr = storageFmt.format(endCal.time)
+                            if (startStr > endStr) {
+                                errorText.text = "Start date must be on or before end date."
+                                errorText.visibility = View.VISIBLE
+                                return@setOnClickListener
+                            }
+                            dialog.dismiss()
+                            onApply(Filter(Mode.CUSTOM_RANGE, startStr, endStr))
+                        }
+                    }
+                )
+            }
+            addView(buttonRow)
         }
 
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle("Custom date range")
-            .setView(container)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Apply", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
-                setTextColor(green)
-                setOnClickListener {
-                    val startStr = storageFmt.format(startCal.time)
-                    val endStr = storageFmt.format(endCal.time)
-                    if (startStr > endStr) {
-                        errorText.text = "Start date must be on or before end date."
-                        return@setOnClickListener
-                    }
-                    dialog.dismiss()
-                    onApply(Filter(Mode.CUSTOM_RANGE, startStr, endStr))
-                }
-            }
+        val outerWrap = FrameLayout(activity).apply {
+            setPadding(dp(activity, 18), dp(activity, 18), dp(activity, 18), dp(activity, 18))
+            addView(
+                container,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
         }
+
+        dialog = AlertDialog.Builder(activity)
+            .setView(outerWrap)
+            .create()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
     }
 

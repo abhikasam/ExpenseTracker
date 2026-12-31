@@ -15,20 +15,21 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.app.AlertDialog
-import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.auth.FirebaseAuth
 import java.util.Calendar
@@ -64,6 +65,9 @@ class AddExpenseActivity : AppCompatActivity() {
     private var familyBuckets: List<MultiFamilyHelper.FamilyBucket> = emptyList()
     private var availableMembers: List<GroupMember> = emptyList()
     private var selectedDateTime: Calendar = ExpenseDateTime.now()
+    private var initialRawDate: String? = null
+    private var dateTimeEdited = false
+    private var selectedCategory: String? = null
     private var selectedSubcategory: String? = null
     private var selectedPaymentMethod: String? = null
     private lateinit var customPaymentMethodInput: EditText
@@ -90,6 +94,7 @@ class AddExpenseActivity : AppCompatActivity() {
     private val splitFamilyPayerInputs = linkedMapOf<String, EditText>()
     private val splitFamilyPayerRemoveBtns = linkedMapOf<String, ImageView>()
     private val splitFamilyPayerCalcLabels = linkedMapOf<String, TextView>()
+    private var onLedgerPayerSummaryChanged: (() -> Unit)? = null
 
     private val splitMemberChecks = linkedMapOf<String, CheckBox>()
     private val splitShareInputs = linkedMapOf<String, EditText>()
@@ -97,6 +102,7 @@ class AddExpenseActivity : AppCompatActivity() {
     private val splitFamilyChecks = linkedMapOf<String, CheckBox>()
     private val splitFamilyRatioInputs = linkedMapOf<String, EditText>()
     private val splitFamilyCalcLabels = linkedMapOf<String, TextView>()
+    private val splitCardUpdaters = linkedMapOf<String, () -> Unit>()
     private val splitSelectionByTab = mutableMapOf<SplitSelectionTab, MutableSet<String>>()
     private val splitFamilySelectionByTab = mutableMapOf<SplitSelectionTab, MutableSet<String>>()
 
@@ -106,9 +112,15 @@ class AddExpenseActivity : AppCompatActivity() {
     private lateinit var cardSubtitleText: TextView
     private lateinit var amountLabelText: TextView
     private lateinit var amountInput: EditText
-    private lateinit var categoryInput: Spinner
-    private lateinit var subcategorySection: LinearLayout
-    private lateinit var subcategoryGridContainer: LinearLayout
+    private lateinit var categoryFieldBox: LinearLayout
+    private lateinit var categoryFieldText: TextView
+    private lateinit var subcategoryCol: LinearLayout
+    private lateinit var subcategoryFieldBox: LinearLayout
+    private lateinit var subcategoryFieldIcon: ImageView
+    private lateinit var subcategoryFieldText: TextView
+    private lateinit var noteCol: LinearLayout
+    private lateinit var noteLabelText: TextView
+    private lateinit var switchToSubcategoryLink: TextView
     private lateinit var noteInput: EditText
     private lateinit var typeToggleContainer: LinearLayout
     private lateinit var individualTypeTab: TextView
@@ -146,12 +158,14 @@ class AddExpenseActivity : AppCompatActivity() {
 
     private lateinit var saveButton: Button
 
-    private val ink = Color.rgb(32, 47, 43)
-    private val muted = Color.rgb(111, 126, 120)
-    private val green = Color.rgb(40, 92, 73)
-    private val red = Color.rgb(176, 49, 57)
-    private val canvas = Color.rgb(246, 248, 246)
-    private val line = Color.rgb(229, 235, 231)
+    private lateinit var themePalette: AppThemePalette
+    private val ink get() = themePalette.ink
+    private val muted get() = themePalette.muted
+    private val green get() = themePalette.primary
+    private val accent get() = themePalette.primaryText
+    private val red get() = themePalette.dangerText
+    private val canvas get() = themePalette.canvas
+    private val line get() = themePalette.line
 
     private val isEditSharedMode: Boolean get() = !editingSplitId.isNullOrBlank()
     private val isEditSingleMode: Boolean get() = !editingExpenseId.isNullOrBlank()
@@ -160,6 +174,7 @@ class AddExpenseActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!requireVerifiedSession()) return
+        themePalette = AppTheme.load(this)
         repository = FirestoreExpenseRepository(this)
         groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
         groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
@@ -169,10 +184,7 @@ class AddExpenseActivity : AppCompatActivity() {
             finish()
             return
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
+        AppTheme.applySystemBars(this, themePalette)
         showLoadingScreen()
         loadGroupMembers()
     }
@@ -180,6 +192,7 @@ class AddExpenseActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         requireVerifiedSession()
+        if (::themePalette.isInitialized) AppTheme.syncOrRecreate(this, themePalette.signature)
     }
 
     private fun requireVerifiedSession(): Boolean {
@@ -257,9 +270,7 @@ class AddExpenseActivity : AppCompatActivity() {
                     } else {
                         EntryType.SPLIT
                     }
-                    if (details.group.isMultiFamily) {
-                        splitMode = SplitInputMode.EQUAL_FAMILY
-                    }
+                    splitMode = SplitInputMode.EQUAL_PERSON
                 }
                 familyBuckets = if (details.group.isMultiFamily) {
                     ExpenseRowUi.sortFamilyBucketsCurrentUserFirst(
@@ -322,20 +333,41 @@ class AddExpenseActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
         }
-        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val pinnedHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvas)
+        }
+        val headerInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        val headerDivider = View(this).apply {
+            setBackgroundColor(line)
+            alpha = 0f
+        }
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(36), dp(22), dp(48))
+            setPadding(dp(20), dp(8), dp(20), dp(48))
         }
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, windowInsets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            headerInner.setPadding(
+                dp(20) + insets.left,
+                dp(16) + insets.top,
+                dp(20) + insets.right,
+                dp(12)
+            )
             content.setPadding(
-                dp(22) + insets.left,
-                dp(18) + insets.top,
-                dp(22) + insets.right,
-                dp(30) + insets.bottom
+                dp(20) + insets.left,
+                dp(8),
+                dp(20) + insets.right,
+                dp(36) + insets.bottom
             )
             windowInsets
         }
@@ -344,35 +376,43 @@ class AddExpenseActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(TextView(this).apply {
-            text = "‹"
-            textSize = 30f
-            setTextColor(green)
-            gravity = Gravity.CENTER
-            background = rounded(Color.rgb(231, 240, 234), 16)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            contentDescription = "Back to group"
-            setOnClickListener { finish() }
-        })
+        topRow.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M15,6L9,12L15,18", ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(themePalette.surface, 20, line)
+                contentDescription = "Back to group"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { finish() }
+            },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
         val titleStack = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleText = label(if (isEditMode) "Edit Expense" else "Add Expense", 22f, ink, true).apply {
+        titleText = label(if (isEditMode) "Edit Expense" else "Add Expense", 20f, ink, true).apply {
+            letterSpacing = -0.02f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         titleStack.addView(titleText)
         if (groupName.isNotBlank()) {
-            titleStack.addView(label(groupName, 13f, muted, false).apply {
+            titleStack.addView(label(groupName, 12f, muted, false).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(1), 0, 0)
             })
         }
         topRow.addView(
             titleStack,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(14)
+                marginStart = dp(12)
             }
         )
-        content.addView(topRow, margins(bottom = 22))
+        headerInner.addView(topRow)
+        pinnedHeader.addView(headerInner)
+        pinnedHeader.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        root.addView(pinnedHeader)
 
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -396,20 +436,141 @@ class AddExpenseActivity : AppCompatActivity() {
             setPadding(0, dp(3), 0, dp(16))
         }
         formCard.addView(cardSubtitleText)
-        if (isEditMode) {
-            val auditItems = if (isEditSharedMode) existingSharedItems else listOfNotNull(editingExpense)
-            val auditDetail = ExpenseRowUi.buildAuditDetailText(currentGroup, availableMembers, auditItems)
-            if (!auditDetail.isNullOrBlank()) {
-                val auditBanner = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    background = rounded(Color.rgb(241, 246, 242), 12, line)
-                    addView(label(auditDetail, 12f, muted, false).apply {
-                        setLineSpacing(dp(2).toFloat(), 1f)
-                    })
+
+        val existingPaymentMethod = initialRef?.paymentMethod?.trim()?.takeIf { it.isNotBlank() }
+        val knownPaymentMethods = SettleUpActivity.PAYMENT_METHODS
+        val preselectedCustomMethod = if (existingPaymentMethod != null && knownPaymentMethods.none { it.equals(existingPaymentMethod, ignoreCase = true) }) {
+            selectedPaymentMethod = "Other"
+            existingPaymentMethod
+        } else {
+            selectedPaymentMethod = knownPaymentMethods.firstOrNull { it.equals(existingPaymentMethod, ignoreCase = true) }
+            null
+        }
+        customPaymentMethodInput = input(
+            "Enter payment method (optional)",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        ).apply {
+            visibility = if (selectedPaymentMethod == "Other") View.VISIBLE else View.GONE
+            preselectedCustomMethod?.let { setText(it) }
+        }
+
+        val paymentIconRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+        }
+        val paymentScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            addView(paymentIconRow)
+        }
+        val paymentDividerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val paymentLeftLine = View(this).apply { setBackgroundColor(line) }
+        val paymentRightLine = View(this).apply { setBackgroundColor(line) }
+        val selectedPaymentLabel = label("", 11f, accent, true).apply {
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            background = rounded(themePalette.primaryLight, 10, themePalette.primaryBorder)
+            visibility = View.GONE
+        }
+        val paymentBadgeViews = mutableListOf<Pair<String, FrameLayout>>()
+        val selectedStrokePx = (2f * resources.displayMetrics.density).toInt().coerceAtLeast(2)
+        val unselectedStrokePx = dp(1)
+
+        fun refreshPaymentStrip() {
+            val current = selectedPaymentMethod
+            paymentBadgeViews.forEach { (method, badge) ->
+                val isSelected = method == current
+                badge.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (isSelected) themePalette.primaryLight else themePalette.surface)
+                    setStroke(
+                        if (isSelected) selectedStrokePx else unselectedStrokePx,
+                        if (isSelected) accent else line
+                    )
                 }
-                formCard.addView(auditBanner, margins(bottom = 14))
+                badge.alpha = if (current == null || isSelected) 1f else 0.72f
+                badge.isSelected = isSelected
             }
+            if (current != null) {
+                selectedPaymentLabel.text = current
+                selectedPaymentLabel.visibility = View.VISIBLE
+            } else {
+                selectedPaymentLabel.visibility = View.GONE
+            }
+            customPaymentMethodInput.visibility = if (current == "Other") View.VISIBLE else View.GONE
+        }
+
+        fun scrollToPaymentBadge(method: String?, smooth: Boolean = true) {
+            if (method == null) return
+            val badge = paymentBadgeViews.firstOrNull { it.first == method }?.second ?: return
+            val viewWidth = paymentScroll.width
+            val contentWidth = paymentIconRow.width
+            if (viewWidth <= 0 || contentWidth <= 0) return
+            val maxScroll = (contentWidth - viewWidth).coerceAtLeast(0)
+            val targetX = (badge.left + badge.width / 2 - viewWidth / 2).coerceIn(0, maxScroll)
+            if (smooth) {
+                paymentScroll.smoothScrollTo(targetX, 0)
+            } else {
+                paymentScroll.scrollTo(targetX, 0)
+            }
+        }
+
+        knownPaymentMethods.forEachIndexed { idx, method ->
+            val badge = FrameLayout(this).apply {
+                contentDescription = method
+                isClickable = true
+                isFocusable = true
+                addView(
+                    ImageView(this@AddExpenseActivity).apply {
+                        setImageDrawable(SettleUpActivity.paymentBadgeDrawable(method))
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    },
+                    FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+                )
+                setOnClickListener {
+                    val next = if (selectedPaymentMethod == method) null else method
+                    selectedPaymentMethod = next
+                    refreshPaymentStrip()
+                    if (next != null) {
+                        paymentScroll.post { scrollToPaymentBadge(next, smooth = true) }
+                    }
+                }
+            }
+            paymentBadgeViews.add(method to badge)
+            paymentIconRow.addView(
+                badge,
+                LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                    if (idx < knownPaymentMethods.lastIndex) marginEnd = dp(9)
+                }
+            )
+        }
+
+        paymentDividerRow.addView(
+            paymentLeftLine,
+            LinearLayout.LayoutParams(0, dp(1), 1f)
+        )
+        paymentDividerRow.addView(
+            selectedPaymentLabel,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
+            }
+        )
+        paymentDividerRow.addView(
+            paymentRightLine,
+            LinearLayout.LayoutParams(0, dp(1), 1f)
+        )
+
+        formCard.addView(paymentScroll, margins(bottom = 10))
+        formCard.addView(paymentDividerRow, margins(bottom = 12))
+        formCard.addView(customPaymentMethodInput, margins(bottom = 12))
+        refreshPaymentStrip()
+        if (selectedPaymentMethod != null) {
+            paymentScroll.post { scrollToPaymentBadge(selectedPaymentMethod, smooth = false) }
         }
 
         val amountWatcher = object : TextWatcher {
@@ -430,128 +591,220 @@ class AddExpenseActivity : AppCompatActivity() {
                 }
             }
         }
+        // Row 1: Amount (left) + Date & time (right)
+        val amountDateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+
+        val amountCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         amountLabelText = label("Amount (₹)", 12f, muted, true)
-        formCard.addView(amountLabelText, margins(bottom = 4))
+        amountCol.addView(amountLabelText, margins(bottom = 4))
         amountInput = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
             if (initialTotal > 0.0) setText(formatEditableNumber(initialTotal))
             addTextChangedListener(amountWatcher)
         }
-        formCard.addView(amountInput, margins(bottom = 12))
-
-        selectedSubcategory = initialRef?.subcategory?.takeIf { it.isNotBlank() }
-        formCard.addView(label("Category", 12f, muted, true), margins(bottom = 4))
-        categoryInput = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@AddExpenseActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                expenseCategories
-            )
-            initialRef?.let {
-                setSelection(expenseCategories.indexOf(it.category).coerceAtLeast(0))
-            }
-            background = rounded(Color.rgb(247, 249, 247), 14, line)
-            setPadding(dp(13), dp(3), dp(13), dp(3))
-        }
-        formCard.addView(categoryInput, margins(bottom = 12))
-
-        subcategorySection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        subcategorySection.addView(label("Sub-category (optional)", 12f, muted, true), margins(bottom = 6))
-        subcategoryGridContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        subcategorySection.addView(subcategoryGridContainer, matchWrap())
-        formCard.addView(subcategorySection, margins(bottom = 12))
-
-        renderSubcategoryChips(
-            expenseCategories.getOrElse(categoryInput.selectedItemPosition) { expenseCategories.first() }
+        amountCol.addView(
+            amountInput,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
         )
-        categoryInput.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val category = expenseCategories.getOrElse(position) { return }
-                if (ExpenseSubcategories.findItem(category, selectedSubcategory) == null) {
-                    selectedSubcategory = null
-                }
-                renderSubcategoryChips(category)
+        amountDateRow.addView(
+            amountCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
             }
+        )
 
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        initialRawDate = initialRef?.date
+        dateTimeEdited = false
+        selectedDateTime = initialRef?.let { ExpenseDateTime.parseToCalendar(it.date) }
+            ?: ExpenseDateTime.now()
+        val dateCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dateCol.addView(label("Date & time", 12f, muted, true), margins(bottom = 4))
+        dateCol.addView(
+            ExpenseDateTime.buildCombinedPickerField(this, selectedDateTime, compact = true) {
+                dateTimeEdited = true
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+        )
+        amountDateRow.addView(
+            dateCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        formCard.addView(amountDateRow, margins(bottom = 12))
+
+        // Row 2: Category (left) + Note OR Sub-category popup selector (right)
+        selectedCategory = initialRef?.category?.takeIf { it.isNotBlank() }
+        selectedSubcategory = initialRef?.subcategory?.takeIf { it.isNotBlank() }
+        val categoryNoteRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
         }
 
-        formCard.addView(label("Note (optional)", 12f, muted, true), margins(bottom = 4))
+        val categoryCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        categoryCol.addView(label("Category", 12f, muted, true), margins(bottom = 4))
+        categoryFieldBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(10), 0)
+            background = rounded(themePalette.canvas, 14, line)
+            contentDescription = "Select category"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { anchor ->
+                PopupMenu(this@AddExpenseActivity, anchor).apply {
+                    expenseCategories.forEach { cat ->
+                        menu.add(cat).setOnMenuItemClickListener {
+                            val changed = !cat.equals(selectedCategory, ignoreCase = true)
+                            selectedCategory = cat
+                            if (ExpenseSubcategories.findItem(cat, selectedSubcategory) == null) {
+                                selectedSubcategory = null
+                            }
+                            refreshCategoryAndRightSlot()
+                            if (changed &&
+                                !cat.equals("Other", ignoreCase = true) &&
+                                ExpenseSubcategories.itemsFor(cat).isNotEmpty()
+                            ) {
+                                anchor.post {
+                                    if (!isFinishing && !isDestroyed) {
+                                        showSubcategoryPopup(cat)
+                                    }
+                                }
+                            }
+                            true
+                        }
+                    }
+                }.show()
+            }
+        }
+        categoryFieldText = label("Select", 14.5f, muted, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        categoryFieldBox.addView(
+            categoryFieldText,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        categoryFieldBox.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M6,9L12,15L18,9", muted))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },
+            LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginStart = dp(6) }
+        )
+        categoryCol.addView(
+            categoryFieldBox,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+        )
+        categoryNoteRow.addView(
+            categoryCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            }
+        )
+
+        // Right slot A: Note (shown when no category chosen, "Other" category, or "Other" sub-category)
+        noteCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val noteHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        noteLabelText = label("Note (optional)", 12f, muted, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        noteHeaderRow.addView(
+            noteLabelText,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        switchToSubcategoryLink = TextView(this).apply {
+            text = "Sub-category ▾"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(accent)
+            maxLines = 1
+            setPadding(dp(4), 0, 0, 0)
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            contentDescription = "Choose a sub-category"
+            setOnClickListener {
+                val cat = selectedCategory ?: return@setOnClickListener
+                showSubcategoryPopup(cat)
+            }
+        }
+        noteHeaderRow.addView(switchToSubcategoryLink)
+        noteCol.addView(noteHeaderRow, margins(bottom = 4))
         noteInput = input(
             "What was this for?",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         ).apply {
             initialRef?.let { setText(it.note) }
         }
-        formCard.addView(noteInput, margins(bottom = 12))
-
-        selectedDateTime = initialRef?.let { ExpenseDateTime.parseToCalendar(it.date) }
-            ?: ExpenseDateTime.now()
-        formCard.addView(label("Date & time", 12f, muted, true), margins(bottom = 4))
-        formCard.addView(ExpenseDateTime.buildPickerRow(this, selectedDateTime), margins(bottom = 4))
-        formCard.addView(
-            label("Tap to select a previous date or time.", 11f, muted, false),
-            margins(bottom = 12)
+        noteCol.addView(
+            noteInput,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+        )
+        categoryNoteRow.addView(
+            noteCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
 
-        val existingPaymentMethod = initialRef?.paymentMethod?.trim()?.takeIf { it.isNotBlank() }
-        val knownPaymentMethods = SettleUpActivity.PAYMENT_METHODS
-        val preselectedCustomMethod = if (existingPaymentMethod != null && knownPaymentMethods.none { it.equals(existingPaymentMethod, ignoreCase = true) }) {
-            selectedPaymentMethod = "Other"
-            existingPaymentMethod
-        } else {
-            selectedPaymentMethod = knownPaymentMethods.firstOrNull { it.equals(existingPaymentMethod, ignoreCase = true) }
-            null
+        // Right slot B: Sub-category popup selector (shown when a category with sub-categories is selected)
+        subcategoryCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
         }
-        formCard.addView(label("Payment method (optional)", 12f, muted, true), margins(bottom = 6))
-        val paymentWrap = createTagWrapLayout(dp(7), dp(7))
-        val paymentChipViews = linkedMapOf<String, Pair<LinearLayout, TextView>>()
-        customPaymentMethodInput = input(
-            "Enter payment method (optional)",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-        ).apply {
-            visibility = if (selectedPaymentMethod == "Other") View.VISIBLE else View.GONE
-            preselectedCustomMethod?.let { setText(it) }
-        }
-        fun refreshPaymentChips() {
-            paymentChipViews.forEach { (method, views) ->
-                val (chipRow, textLabel) = views
-                val selected = method == selectedPaymentMethod
-                textLabel.setTextColor(if (selected) green else ink)
-                chipRow.background = GradientDrawable().apply {
-                    setColor(if (selected) Color.rgb(231, 240, 234) else Color.rgb(247, 249, 247))
-                    cornerRadius = dp(18).toFloat()
-                    setStroke(dp(if (selected) 2 else 1), if (selected) green else line)
-                }
+        subcategoryCol.addView(label("Sub-category", 12f, muted, true), margins(bottom = 4))
+        subcategoryFieldBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(11), 0, dp(10), 0)
+            background = rounded(themePalette.canvas, 14, line)
+            contentDescription = "Select sub-category"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val cat = selectedCategory ?: return@setOnClickListener
+                showSubcategoryPopup(cat)
             }
-            customPaymentMethodInput.visibility = if (selectedPaymentMethod == "Other") View.VISIBLE else View.GONE
         }
-        knownPaymentMethods.forEach { method ->
-            val chipRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(5), dp(4), dp(10), dp(4))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    selectedPaymentMethod = if (selectedPaymentMethod == method) null else method
-                    refreshPaymentChips()
-                }
-            }
-            chipRow.addView(
-                ImageView(this).apply {
-                    setImageDrawable(SettleUpActivity.paymentBadgeDrawable(method))
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                },
-                LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(6) }
-            )
-            val textLabel = label(method, 12f, ink, true)
-            chipRow.addView(textLabel)
-            paymentChipViews[method] = chipRow to textLabel
-            paymentWrap.addView(chipRow)
+        subcategoryFieldIcon = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
         }
-        formCard.addView(paymentWrap, margins(bottom = 6))
-        formCard.addView(customPaymentMethodInput, margins(bottom = 12))
-        refreshPaymentChips()
+        subcategoryFieldBox.addView(
+            subcategoryFieldIcon,
+            LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(6) }
+        )
+        subcategoryFieldText = label("Select", 14.5f, muted, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        subcategoryFieldBox.addView(
+            subcategoryFieldText,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        subcategoryFieldBox.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M6,9L12,15L18,9", muted))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },
+            LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginStart = dp(6) }
+        )
+        subcategoryCol.addView(
+            subcategoryFieldBox,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+        )
+        categoryNoteRow.addView(
+            subcategoryCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        formCard.addView(categoryNoteRow, margins(bottom = 12))
+        refreshCategoryAndRightSlot()
 
         typeToggleContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -561,7 +814,7 @@ class AddExpenseActivity : AppCompatActivity() {
         val typeToggle = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = rounded(Color.rgb(239, 243, 240), 12)
+            background = rounded(themePalette.surfaceMuted, 12)
         }
         individualTypeTab = segmentTab("Solo") { switchEntryType(EntryType.INDIVIDUAL) }
         sharedTypeTab = segmentTab("Shared") { switchEntryType(EntryType.SHARED) }
@@ -589,7 +842,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 availableMembers.indexOfFirst { ExpenseRowUi.isCurrentUser(currentGroup, it) }
             }
             setSelection(selectedIndex.coerceAtLeast(0))
-            background = rounded(Color.rgb(247, 249, 247), 14, line)
+            background = rounded(themePalette.canvas, 14, line)
             setPadding(dp(13), dp(3), dp(13), dp(3))
         }
         payerSection.addView(payerInput, matchWrap())
@@ -620,8 +873,12 @@ class AddExpenseActivity : AppCompatActivity() {
         content.addView(saveButton, margins(top = 2))
 
         scroll.addView(content)
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            headerDivider.alpha = (scroll.scrollY / dp(16).toFloat()).coerceIn(0f, 1f)
+        }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
     }
 
     private fun buildSharedCard(
@@ -637,14 +894,14 @@ class AddExpenseActivity : AppCompatActivity() {
             label("Paid by", 17f, ink, true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        sharedTotalText = label("Total: ₹0.00", 14f, green, true)
+        sharedTotalText = label("Total: ₹0.00", 14f, accent, true)
         headerRow.addView(sharedTotalText)
         cardView.addView(headerRow, margins(bottom = 10))
 
         val modeToggle = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = rounded(Color.rgb(239, 243, 240), 12)
+            background = rounded(themePalette.surfaceMuted, 12)
         }
         sharedAmountModeBtn = segmentTab("Amount (₹)") { switchSharedMode(SharedInputMode.AMOUNT) }
         sharedPercentModeBtn = segmentTab("Percent (%)") { switchSharedMode(SharedInputMode.PERCENT) }
@@ -697,11 +954,11 @@ class AddExpenseActivity : AppCompatActivity() {
     private fun addMemberIconButton(description: String, onClick: () -> Unit): ImageView =
         ImageView(this).apply {
             setImageDrawable(
-                ExpenseSubcategories.iconDrawable("M12,5V19M5,12H19", green)
+                ExpenseSubcategories.iconDrawable("M12,5V19M5,12H19", accent)
             )
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(7), dp(7), dp(7), dp(7))
-            background = rounded(Color.rgb(231, 240, 234), 11)
+            background = rounded(themePalette.primaryLight, 11)
             contentDescription = description
             isClickable = true
             isFocusable = true
@@ -802,26 +1059,8 @@ class AddExpenseActivity : AppCompatActivity() {
     }
 
     private fun refreshSplitPayersVisibility() {
-        val byFamily = isMultiFamilyPayerUi() && payerMode == PayerInputMode.BY_FAMILY
-        val showMemberRemove = visiblePayerIds.size > 1
-        availableMembers.forEach { member ->
-            val visible = !byFamily && member.id in visiblePayerIds
-            splitPayerRows[member.id]?.visibility = if (visible) View.VISIBLE else View.GONE
-            splitPayerRemoveBtns[member.id]?.visibility = if (visible && showMemberRemove) View.VISIBLE else View.GONE
-        }
-        val showFamilyRemove = visibleFamilyPayerKeys.size > 1
-        familyBuckets.forEach { bucket ->
-            val visible = byFamily && bucket.key in visibleFamilyPayerKeys
-            splitFamilyPayerRows[bucket.key]?.visibility = if (visible) View.VISIBLE else View.GONE
-            splitFamilyPayerRemoveBtns[bucket.key]?.visibility = if (visible && showFamilyRemove) View.VISIBLE else View.GONE
-        }
-        val hasRemaining = if (byFamily) {
-            familyBuckets.any { it.key !in visibleFamilyPayerKeys }
-        } else {
-            availableMembers.any { it.id !in visiblePayerIds }
-        }
         if (::splitPayersAddBtn.isInitialized) {
-            splitPayersAddBtn.visibility = if (hasRemaining) View.VISIBLE else View.GONE
+            splitPayersAddBtn.visibility = View.GONE
         }
     }
 
@@ -885,11 +1124,7 @@ class AddExpenseActivity : AppCompatActivity() {
             setTextColor(if (!byFamily) Color.WHITE else ink)
         }
         if (::splitPayersHintText.isInitialized) {
-            splitPayersHintText.text = if (byFamily) {
-                "Split equally among families by default. Each family's share is credited 1:1 to its members."
-            } else {
-                "Split equally among payers by default. Tap + to add more."
-            }
+            splitPayersHintText.text = "Tap a member to select and enter the amount they paid."
         }
         refreshSplitPayersVisibility()
     }
@@ -960,7 +1195,7 @@ class AddExpenseActivity : AppCompatActivity() {
             label("Paid by", 17f, ink, true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        splitPayersTotalText = label("Total: ₹0.00", 13f, green, true)
+        splitPayersTotalText = label("Total: ₹0.00", 13f, accent, true)
         headerRow.addView(splitPayersTotalText)
         val payerWatcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -975,7 +1210,7 @@ class AddExpenseActivity : AppCompatActivity() {
 
         splitPayersAddBtn = addMemberIconButton("Add payer") {
             if (isMultiFamilyPayerUi() && payerMode == PayerInputMode.BY_FAMILY) {
-                showAddFamiliesDialog("Add paying family", visibleFamilyPayerKeys) { selected ->
+                showAddFamiliesDialog("Add paying sub-group", visibleFamilyPayerKeys) { selected ->
                     selected.forEach { visibleFamilyPayerKeys.add(it.key) }
                     payersManuallyEdited = false
                     refreshSplitPayersVisibility()
@@ -1005,8 +1240,15 @@ class AddExpenseActivity : AppCompatActivity() {
         cardView.addView(splitPayersHintText, margins(bottom = 14))
 
         visiblePayerIds.clear()
-        val initialPayers = existingSplitPayersByMember.filter { it.value > 0.0 }.keys
-        payersManuallyEdited = initialPayers.isNotEmpty()
+        val initialPayerEntries = existingSplitPayersByMember.filterValues { it > 0.0 }
+        val initialPayers = initialPayerEntries.keys
+        payersManuallyEdited = if (initialPayerEntries.size <= 1) {
+            false
+        } else {
+            val totalInitial = initialPayerEntries.values.sum()
+            val equalShare = totalInitial / initialPayerEntries.size
+            initialPayerEntries.values.any { abs(it - equalShare) > 0.02 }
+        }
         if (initialPayers.isNotEmpty()) {
             visiblePayerIds.addAll(initialPayers)
         } else {
@@ -1014,119 +1256,208 @@ class AddExpenseActivity : AppCompatActivity() {
         }
 
         visibleFamilyPayerKeys.clear()
-        if (isMultiFamilyPayerUi()) {
-            familyBuckets.forEach { bucket ->
-                val famSum = existingAmountForBucket(bucket, existingSplitPayersByMember)
-                if (famSum > 0.009) visibleFamilyPayerKeys.add(bucket.key)
-            }
-            if (visibleFamilyPayerKeys.isEmpty()) {
-                defaultFamilyPayerKey()?.let { visibleFamilyPayerKeys.add(it) }
-            }
-        }
-
         splitFamilyPayerRows.clear()
         splitFamilyPayerInputs.clear()
         splitFamilyPayerRemoveBtns.clear()
         splitFamilyPayerCalcLabels.clear()
-        if (isMultiFamilyPayerUi()) {
-            familyBuckets.forEach { bucket ->
+        splitPayerRows.clear()
+        splitPayerInputs.clear()
+        splitPayerRemoveBtns.clear()
+
+        splitPayersAddBtn.visibility = View.GONE
+        onLedgerPayerSummaryChanged = null
+
+        val isMultiFam = isMultiFamilyPayerUi()
+        val orderedBuckets = if (isMultiFam) {
+            ExpenseRowUi.sortFamilyBucketsCurrentUserFirst(currentGroup, familyBuckets)
+        } else {
+            emptyList()
+        }
+        val groupSubtotalLabels = linkedMapOf<String, TextView>()
+        val cardStateUpdaters = linkedMapOf<String, () -> Unit>()
+
+        fun updateGroupSubtotals() {
+            if (!isMultiFam) return
+            orderedBuckets.forEach { bucket ->
+                val sum = bucket.members.sumOf { m ->
+                    if (m.id in visiblePayerIds) {
+                        splitPayerInputs[m.id]?.text?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    } else 0.0
+                }
+                groupSubtotalLabels[bucket.key]?.apply {
+                    if (sum > 0.009) {
+                        text = "₹${formatEditableNumber(sum)}"
+                        visibility = View.VISIBLE
+                    } else {
+                        visibility = View.GONE
+                    }
+                }
+            }
+        }
+
+        fun refreshAllCandidateCards() {
+            cardStateUpdaters.values.forEach { it() }
+            updateGroupSubtotals()
+        }
+
+        fun appendPayerGrid(membersList: List<GroupMember>) {
+            val cols = 3
+            val rows = membersList.chunked(cols)
+            rows.forEachIndexed { rowIdx, rowMembers ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
-                row.addView(memberBadge(bucket.name), LinearLayout.LayoutParams(dp(38), dp(38)))
-                val nameCol = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(10), 0, dp(8), 0)
-                }
-                nameCol.addView(label(bucket.name, 14f, ink, true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                val calcLbl = label("", 11f, muted, false)
-                splitFamilyPayerCalcLabels[bucket.key] = calcLbl
-                nameCol.addView(calcLbl)
-                row.addView(nameCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-                val field = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
-                    gravity = Gravity.END
-                    val famSum = existingAmountForBucket(bucket, existingSplitPayersByMember)
-                    if (famSum > 0.009) setText(formatEditableNumber(famSum))
-                    addTextChangedListener(payerWatcher)
-                }
-                splitFamilyPayerInputs[bucket.key] = field
-                row.addView(field, LinearLayout.LayoutParams(dp(108), ViewGroup.LayoutParams.WRAP_CONTENT))
-                val removeBtn = removeMemberIconButton("Remove ${bucket.name} from payers") {
-                    suppressWatcher = true
-                    try {
-                        field.setText("")
-                        field.error = null
-                    } finally {
-                        suppressWatcher = false
+                for (colIdx in 0 until cols) {
+                    val member = rowMembers.getOrNull(colIdx)
+                    val lp = LinearLayout.LayoutParams(0, dp(64), 1f).apply {
+                        if (colIdx > 0) marginStart = dp(3)
+                        if (colIdx < cols - 1) marginEnd = dp(3)
                     }
-                    visibleFamilyPayerKeys.remove(bucket.key)
-                    payersManuallyEdited = false
-                    refreshSplitPayersVisibility()
-                    autoDistributePayersEqual(amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0)
-                    updateSummaries()
+                    if (member == null) {
+                        row.addView(View(this), lp)
+                        continue
+                    }
+                    val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
+
+                    val tile = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        setPadding(dp(6), dp(6), dp(6), dp(6))
+                        isClickable = true
+                        isFocusable = true
+                    }
+                    val nameView = label(baseName, 12f, ink, true).apply {
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        isClickable = true
+                        isFocusable = true
+                    }
+                    tile.addView(nameView, margins(bottom = 5))
+
+                    val field = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                        gravity = Gravity.CENTER
+                        textSize = 12.5f
+                        setPadding(dp(4), dp(2), dp(4), dp(2))
+                        existingSplitPayersByMember[member.id]?.takeIf { it > 0.0 }?.let {
+                            setText(formatEditableNumber(it))
+                        }
+                        addTextChangedListener(payerWatcher)
+                    }
+                    splitPayerInputs[member.id] = field
+
+                    val fieldWrap = FrameLayout(this)
+                    fieldWrap.addView(
+                        field,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    val clickOverlay = View(this).apply {
+                        isClickable = true
+                        isFocusable = false
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    fieldWrap.addView(
+                        clickOverlay,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    tile.addView(fieldWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)))
+
+                    val strokePx = (1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+                    val updateCardState = {
+                        val selected = member.id in visiblePayerIds
+                        tile.background = GradientDrawable().apply {
+                            setColor(if (selected) themePalette.primaryLight else themePalette.canvas)
+                            cornerRadius = dp(12).toFloat()
+                            setStroke(if (selected) strokePx else dp(1), if (selected) accent else line)
+                        }
+                        nameView.setTextColor(if (selected) accent else ink)
+                        field.isEnabled = selected
+                        field.alpha = if (selected) 1f else 0.5f
+                        field.background = rounded(
+                            if (selected) themePalette.surface else themePalette.surfaceMuted,
+                            8,
+                            line
+                        )
+                        clickOverlay.visibility = if (selected) View.GONE else View.VISIBLE
+                    }
+                    cardStateUpdaters[member.id] = updateCardState
+
+                    val toggleSelection = {
+                        val wasSelected = member.id in visiblePayerIds
+                        if (wasSelected) {
+                            suppressWatcher = true
+                            try {
+                                field.setText("")
+                                field.error = null
+                            } finally {
+                                suppressWatcher = false
+                            }
+                            visiblePayerIds.remove(member.id)
+                            if (!payersManuallyEdited) {
+                                autoDistributePayersEqual(
+                                    amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0
+                                )
+                            }
+                        } else {
+                            visiblePayerIds.add(member.id)
+                            if (!payersManuallyEdited) {
+                                autoDistributePayersEqual(
+                                    amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0
+                                )
+                            }
+                        }
+                        refreshAllCandidateCards()
+                        updateSummaries()
+                        if (!wasSelected && payersManuallyEdited) {
+                            field.post { field.requestFocus() }
+                        }
+                    }
+
+                    tile.setOnClickListener { toggleSelection() }
+                    nameView.setOnClickListener { toggleSelection() }
+                    clickOverlay.setOnClickListener { toggleSelection() }
+
+                    row.addView(tile, lp)
                 }
-                splitFamilyPayerRemoveBtns[bucket.key] = removeBtn
-                row.addView(removeBtn, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginStart = dp(4) })
-                splitFamilyPayerRows[bucket.key] = row
-                cardView.addView(row, margins(bottom = 10))
+                cardView.addView(row, margins(bottom = if (rowIdx < rows.lastIndex) 6 else 4))
             }
         }
 
-        splitPayerRows.clear()
-        splitPayerInputs.clear()
-        splitPayerRemoveBtns.clear()
-        availableMembers.forEach { member ->
-            val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(38), dp(38)))
-            val nameCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), 0, dp(8), 0)
-            }
-            nameCol.addView(label(baseName, 14f, ink, true).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            if (isMultiFamilyPayerUi() && !member.family.isNullOrBlank()) {
-                nameCol.addView(label(member.family, 11f, muted, false))
-            }
-            row.addView(nameCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val field = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
-                gravity = Gravity.END
-                existingSplitPayersByMember[member.id]?.takeIf { it > 0.0 }?.let {
-                    setText(formatEditableNumber(it))
+        if (isMultiFam) {
+            orderedBuckets.forEachIndexed { bIdx, bucket ->
+                if (bucket.members.isEmpty()) return@forEachIndexed
+                val groupHeader = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
-                addTextChangedListener(payerWatcher)
-            }
-            splitPayerInputs[member.id] = field
-            row.addView(field, LinearLayout.LayoutParams(dp(108), ViewGroup.LayoutParams.WRAP_CONTENT))
-            val removeBtn = removeMemberIconButton("Remove $baseName from payers") {
-                suppressWatcher = true
-                try {
-                    field.setText("")
-                    field.error = null
-                } finally {
-                    suppressWatcher = false
+                groupHeader.addView(
+                    label(bucket.name.uppercase(Locale.getDefault()), 10.5f, muted, true).apply {
+                        letterSpacing = 0.08f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                val subtotalLbl = label("", 11.5f, accent, true).apply {
+                    visibility = View.GONE
                 }
-                visiblePayerIds.remove(member.id)
-                payersManuallyEdited = false
-                refreshSplitPayersVisibility()
-                autoDistributePayersEqual(amountInput.text.toString().trim().toDoubleOrNull() ?: 0.0)
-                updateSummaries()
+                groupSubtotalLabels[bucket.key] = subtotalLbl
+                groupHeader.addView(subtotalLbl)
+                cardView.addView(groupHeader, margins(top = if (bIdx == 0) 0 else 10, bottom = 7))
+                appendPayerGrid(bucket.members)
             }
-            splitPayerRemoveBtns[member.id] = removeBtn
-            row.addView(removeBtn, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginStart = dp(4) })
-            splitPayerRows[member.id] = row
-            cardView.addView(row, margins(bottom = 10))
+            onLedgerPayerSummaryChanged = { updateGroupSubtotals() }
+        } else {
+            appendPayerGrid(ExpenseRowUi.sortMembersCurrentUserFirst(currentGroup, availableMembers))
         }
+        refreshAllCandidateCards()
 
         splitPayersStatusText = label("Enter a total amount above.", 13f, muted, true)
         cardView.addView(splitPayersStatusText, margins(top = 4))
@@ -1147,25 +1478,23 @@ class AddExpenseActivity : AppCompatActivity() {
             label("Split Among", 17f, ink, true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        splitTotalText = label("Total: ₹0.00", 14f, green, true)
+        splitTotalText = label("Total: ₹0.00", 14f, accent, true)
         headerRow.addView(splitTotalText)
         cardView.addView(headerRow, margins(bottom = 10))
 
         val isMultiFamilyGroup = currentGroup?.isMultiFamily == true && familyBuckets.isNotEmpty()
         val modeToggle = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = rounded(Color.rgb(239, 243, 240), 12)
         }
         if (isMultiFamilyGroup) {
-            splitEqualFamilyModeBtn = segmentTab("Equal per\nfamily") { switchSplitMode(SplitInputMode.EQUAL_FAMILY) }.apply {
-                textSize = 12f
-                minHeight = dp(38)
-                maxLines = 2
-            }
             splitEqualPersonModeBtn = segmentTab("Equal per\nperson") { switchSplitMode(SplitInputMode.EQUAL_PERSON) }.apply {
                 textSize = 12f
-                minHeight = dp(38)
+                minHeight = dp(42)
+                maxLines = 2
+            }
+            splitEqualFamilyModeBtn = segmentTab("Equal per\nsub-group") { switchSplitMode(SplitInputMode.EQUAL_FAMILY) }.apply {
+                textSize = 12f
+                minHeight = dp(42)
                 maxLines = 2
             }
             splitUnequalModeBtn = segmentTab("Unequally") {
@@ -1174,12 +1503,20 @@ class AddExpenseActivity : AppCompatActivity() {
                 }
             }.apply {
                 textSize = 12f
-                minHeight = dp(38)
+                minHeight = dp(42)
                 maxLines = 2
             }
             modeToggle.addView(
+                splitEqualPersonModeBtn,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            )
+            modeToggle.addView(
                 splitEqualFamilyModeBtn,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
             )
         } else {
             splitEqualFamilyModeBtn = null
@@ -1189,27 +1526,32 @@ class AddExpenseActivity : AppCompatActivity() {
                     switchSplitMode(lastUnequalMode)
                 }
             }
+            modeToggle.addView(
+                splitEqualPersonModeBtn,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            )
         }
-        modeToggle.addView(
-            splitEqualPersonModeBtn,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-        )
         modeToggle.addView(
             splitUnequalModeBtn,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         )
-        cardView.addView(modeToggle, margins(bottom = 8))
+        cardView.addView(modeToggle, margins(bottom = 10))
 
         splitUnequalSubToggle = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = rounded(Color.rgb(239, 243, 240), 12)
         }
         splitAmountModeBtn = segmentTab("Amount (₹)") { switchSplitMode(SplitInputMode.AMOUNT) }
         splitPercentModeBtn = segmentTab("Percent (%)") { switchSplitMode(SplitInputMode.PERCENT) }
-        splitUnequalSubToggle.addView(splitAmountModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        splitUnequalSubToggle.addView(
+            splitAmountModeBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
         splitUnequalSubToggle.addView(splitPercentModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        cardView.addView(splitUnequalSubToggle, margins(bottom = 8))
+        cardView.addView(splitUnequalSubToggle, margins(bottom = 10))
 
         splitModeHintText = label("Selected people owe an equal share of the total.", 12f, muted, false)
         cardView.addView(splitModeHintText, margins(bottom = 14))
@@ -1220,19 +1562,184 @@ class AddExpenseActivity : AppCompatActivity() {
         splitFamilyChecks.clear()
         splitFamilyRatioInputs.clear()
         splitFamilyCalcLabels.clear()
+        splitCardUpdaters.clear()
         val hasExistingShares = existingSplitSharesByMember.isNotEmpty()
+        val strokePx = (1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
 
-        if (isMultiFamilyGroup) {
-            familyBuckets.forEachIndexed { fIdx, bucket ->
-                val famCard = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(10), dp(9), dp(10), dp(9))
-                    background = rounded(Color.rgb(245, 248, 246), 13, Color.rgb(212, 226, 217))
-                }
-                val famHeader = LinearLayout(this).apply {
+        fun appendSplitGrid(membersList: List<GroupMember>, bucketKey: String?) {
+            val cols = 3
+            val rows = membersList.chunked(cols)
+            rows.forEachIndexed { rowIdx, rowMembers ->
+                val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
+                for (colIdx in 0 until cols) {
+                    val member = rowMembers.getOrNull(colIdx)
+                    val lp = LinearLayout.LayoutParams(0, dp(64), 1f).apply {
+                        if (colIdx > 0) marginStart = dp(3)
+                        if (colIdx < cols - 1) marginEnd = dp(3)
+                    }
+                    if (member == null) {
+                        row.addView(View(this), lp)
+                        continue
+                    }
+                    val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
+
+                    val tile = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        setPadding(dp(6), dp(6), dp(6), dp(6))
+                        isClickable = true
+                        isFocusable = true
+                    }
+                    val nameView = label(baseName, 12f, ink, true).apply {
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        isClickable = true
+                        isFocusable = true
+                    }
+                    tile.addView(nameView, margins(bottom = 5))
+
+                    val shareField = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+                        gravity = Gravity.CENTER
+                        textSize = 12.5f
+                        setPadding(dp(4), dp(2), dp(4), dp(2))
+                        existingSplitSharesByMember[member.id]?.takeIf { it > 0.0 }?.let {
+                            setText(formatEditableNumber(it))
+                        }
+                        addTextChangedListener(watcher)
+                    }
+                    splitShareInputs[member.id] = shareField
+
+                    val readOnlyShare = label("—", 12f, accent, true).apply {
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        background = rounded(themePalette.surface, 8, line)
+                        visibility = View.GONE
+                    }
+                    splitCalcLabels[member.id] = readOnlyShare
+
+                    val valueWrap = FrameLayout(this)
+                    valueWrap.addView(
+                        shareField,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    valueWrap.addView(
+                        readOnlyShare,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    val clickOverlay = View(this).apply {
+                        isClickable = true
+                        isFocusable = false
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    valueWrap.addView(
+                        clickOverlay,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    tile.addView(valueWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)))
+
+                    // Hidden CheckBox preserves existing split math/selection maps untouched.
+                    val check = CheckBox(this).apply {
+                        isChecked = if (hasExistingShares) {
+                            (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
+                        } else {
+                            true
+                        }
+                        setOnCheckedChangeListener { _, checked ->
+                            if (!suppressWatcher) {
+                                if (!checked) {
+                                    suppressWatcher = true
+                                    try {
+                                        shareField.setText("")
+                                        shareField.error = null
+                                    } finally {
+                                        suppressWatcher = false
+                                    }
+                                }
+                                if (bucketKey != null) {
+                                    val bucketMembers = familyBuckets.firstOrNull { it.key == bucketKey }?.members.orEmpty()
+                                    suppressWatcher = true
+                                    try {
+                                        splitFamilyChecks[bucketKey]?.isChecked =
+                                            bucketMembers.any { splitMemberChecks[it.id]?.isChecked == true }
+                                    } finally {
+                                        suppressWatcher = false
+                                    }
+                                }
+                                updateCurrentTabSelectionFromViews()
+                                updateSplitModeUi()
+                                updateSummaries()
+                            }
+                        }
+                    }
+                    splitMemberChecks[member.id] = check
+
+                    val updateCardState = {
+                        val checked = check.isChecked
+                        val isUnequal = splitMode == SplitInputMode.AMOUNT || splitMode == SplitInputMode.PERCENT
+                        tile.background = GradientDrawable().apply {
+                            setColor(if (checked) themePalette.primaryLight else themePalette.canvas)
+                            cornerRadius = dp(12).toFloat()
+                            setStroke(if (checked) strokePx else dp(1), if (checked) accent else line)
+                        }
+                        nameView.setTextColor(if (checked) accent else ink)
+                        shareField.visibility = if (isUnequal) View.VISIBLE else View.GONE
+                        shareField.isEnabled = checked && isUnequal
+                        shareField.alpha = if (checked) 1f else 0.5f
+                        shareField.hint = if (splitMode == SplitInputMode.PERCENT) "0%" else "0.00"
+                        shareField.background = rounded(
+                            if (checked) themePalette.surface else themePalette.surfaceMuted,
+                            8,
+                            line
+                        )
+                        readOnlyShare.visibility = if (isUnequal) View.GONE else View.VISIBLE
+                        if (!isUnequal) {
+                            if (!checked) {
+                                readOnlyShare.text = "—"
+                                readOnlyShare.setTextColor(muted)
+                                readOnlyShare.background = rounded(themePalette.surfaceMuted, 8, line)
+                            } else {
+                                readOnlyShare.setTextColor(accent)
+                                readOnlyShare.background = rounded(themePalette.surface, 8, line)
+                            }
+                        }
+                        clickOverlay.visibility = if (checked && isUnequal) View.GONE else View.VISIBLE
+                    }
+                    splitCardUpdaters[member.id] = updateCardState
+
+                    val toggleSelection = {
+                        val willCheck = !check.isChecked
+                        check.isChecked = willCheck
+                        if (willCheck && (splitMode == SplitInputMode.AMOUNT || splitMode == SplitInputMode.PERCENT)) {
+                            shareField.post { shareField.requestFocus() }
+                        }
+                    }
+                    tile.setOnClickListener { toggleSelection() }
+                    nameView.setOnClickListener { toggleSelection() }
+                    clickOverlay.setOnClickListener { toggleSelection() }
+
+                    row.addView(tile, lp)
+                }
+                cardView.addView(row, margins(bottom = if (rowIdx < rows.lastIndex) 6 else 4))
+            }
+        }
+
+        if (isMultiFamilyGroup) {
+            val orderedBuckets = ExpenseRowUi.sortFamilyBucketsCurrentUserFirst(currentGroup, familyBuckets)
+            orderedBuckets.forEachIndexed { fIdx, bucket ->
                 val canSelectBucket = bucket.members.isNotEmpty() || bucket.family != null
                 val anyMemberPreChecked = if (!canSelectBucket) {
                     false
@@ -1242,9 +1749,7 @@ class AddExpenseActivity : AppCompatActivity() {
                     true
                 }
                 val famCheck = CheckBox(this).apply {
-                    buttonTintList = ColorStateList.valueOf(green)
                     isEnabled = canSelectBucket
-                    alpha = if (canSelectBucket) 1f else 0.4f
                     isChecked = anyMemberPreChecked
                     setOnCheckedChangeListener { _, checked ->
                         if (!suppressWatcher) {
@@ -1267,166 +1772,53 @@ class AddExpenseActivity : AppCompatActivity() {
                     }
                 }
                 splitFamilyChecks[bucket.key] = famCheck
-                famHeader.addView(famCheck, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
-
-                val famTitleCol = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(4), 0, dp(8), 0)
-                }
-                famTitleCol.addView(label(bucket.name, 14f, ink, true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                val famCalc = label("", 11f, green, true)
-                splitFamilyCalcLabels[bucket.key] = famCalc
-                famTitleCol.addView(famCalc)
-                famHeader.addView(famTitleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
                 val famRatioField = input("1", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
-                    gravity = Gravity.END
                     setText(formatEditableNumber(bucket.effectiveRatio))
-                    addTextChangedListener(watcher)
+                    visibility = View.GONE
                 }
                 splitFamilyRatioInputs[bucket.key] = famRatioField
-                famHeader.addView(famRatioField, LinearLayout.LayoutParams(dp(86), ViewGroup.LayoutParams.WRAP_CONTENT))
-                famCard.addView(famHeader, margins(bottom = if (bucket.members.isEmpty()) 2 else 6))
-                if (bucket.members.isEmpty()) {
-                    famCard.addView(label("Included as a family (no individual members yet).", 11.5f, muted, false))
-                }
 
-                bucket.members.forEachIndexed { mIdx, member ->
-                    val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(18), 0, 0, 0)
-                    }
-                    val check = CheckBox(this).apply {
-                        buttonTintList = ColorStateList.valueOf(green)
-                        isChecked = if (hasExistingShares) {
-                            (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
-                        } else {
-                            true
-                        }
-                        setOnCheckedChangeListener { _, checked ->
-                            if (!suppressWatcher) {
-                                if (!checked) {
-                                    suppressWatcher = true
-                                    try {
-                                        splitShareInputs[member.id]?.setText("")
-                                        splitShareInputs[member.id]?.error = null
-                                    } finally {
-                                        suppressWatcher = false
-                                    }
-                                }
-                                suppressWatcher = true
-                                try {
-                                    splitFamilyChecks[bucket.key]?.isChecked =
-                                        bucket.members.any { splitMemberChecks[it.id]?.isChecked == true }
-                                } finally {
-                                    suppressWatcher = false
-                                }
-                                updateCurrentTabSelectionFromViews()
-                                updateSplitModeUi()
-                                updateSummaries()
-                            }
-                        }
-                    }
-                    splitMemberChecks[member.id] = check
-                    row.addView(check, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) })
-                    row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(30), dp(30)))
-
-                    val nameColumn = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(8), 0, dp(6), 0)
-                    }
-                    nameColumn.addView(label(baseName, 13.5f, ink, true).apply {
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    })
-                    val calcLabel = label("", 11f, muted, false)
-                    splitCalcLabels[member.id] = calcLabel
-                    nameColumn.addView(calcLabel)
-                    row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-                    val shareField = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
-                        gravity = Gravity.END
-                        existingSplitSharesByMember[member.id]?.takeIf { it > 0.0 }?.let {
-                            setText(formatEditableNumber(it))
-                        }
-                        addTextChangedListener(watcher)
-                    }
-                    splitShareInputs[member.id] = shareField
-                    row.addView(shareField, LinearLayout.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT))
-                    famCard.addView(row, margins(bottom = if (mIdx == bucket.members.lastIndex) 0 else 6))
-                }
-                cardView.addView(famCard, margins(bottom = if (fIdx == familyBuckets.lastIndex) 14 else 9))
-            }
-        } else {
-            availableMembers.forEachIndexed { index, member ->
-                val baseName = ExpenseRowUi.displayMemberName(currentGroup, member)
-                val row = LinearLayout(this).apply {
+                val groupHeader = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                }
-                val check = CheckBox(this).apply {
-                    buttonTintList = ColorStateList.valueOf(green)
-                    isChecked = if (hasExistingShares) {
-                        (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
-                    } else {
-                        true
-                    }
-                    setOnCheckedChangeListener { _, checked ->
-                        if (!suppressWatcher) {
-                            val field = splitShareInputs[member.id]
-                            if (!checked && field != null) {
-                                suppressWatcher = true
-                                try {
-                                    field.setText("")
-                                    field.error = null
-                                } finally {
-                                    suppressWatcher = false
-                                }
-                            }
-                            updateCurrentTabSelectionFromViews()
-                            updateSplitModeUi()
-                            updateSummaries()
+                    isClickable = canSelectBucket
+                    isFocusable = canSelectBucket
+                    setOnClickListener {
+                        if (canSelectBucket) {
+                            famCheck.isChecked = !famCheck.isChecked
                         }
                     }
                 }
-                splitMemberChecks[member.id] = check
-                row.addView(check, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
-                row.addView(memberBadge(baseName), LinearLayout.LayoutParams(dp(36), dp(36)))
+                groupHeader.addView(
+                    label(bucket.name.uppercase(Locale.getDefault()), 10.5f, muted, true).apply {
+                        letterSpacing = 0.08f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                val famCalc = label("", 11.5f, accent, true)
+                splitFamilyCalcLabels[bucket.key] = famCalc
+                groupHeader.addView(famCalc)
+                cardView.addView(groupHeader, margins(top = if (fIdx == 0) 0 else 10, bottom = 7))
 
-                val nameColumn = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(9), 0, dp(8), 0)
+                if (bucket.members.isEmpty()) {
+                    cardView.addView(
+                        label("Included as a sub-group (no members yet).", 11.5f, muted, false),
+                        margins(bottom = 4)
+                    )
+                } else {
+                    appendSplitGrid(bucket.members, bucket.key)
                 }
-                nameColumn.addView(label(baseName, 14f, ink, true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                val calcLabel = label("", 11f, muted, false).apply { visibility = View.GONE }
-                splitCalcLabels[member.id] = calcLabel
-                nameColumn.addView(calcLabel)
-                row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-                val shareField = input("0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
-                    gravity = Gravity.END
-                    existingSplitSharesByMember[member.id]?.takeIf { it > 0.0 }?.let {
-                        setText(formatEditableNumber(it))
-                    }
-                    addTextChangedListener(watcher)
-                }
-                splitShareInputs[member.id] = shareField
-                row.addView(shareField, LinearLayout.LayoutParams(dp(106), ViewGroup.LayoutParams.WRAP_CONTENT))
-                cardView.addView(row, margins(bottom = if (index == availableMembers.lastIndex) 14 else 10))
             }
+        } else {
+            appendSplitGrid(ExpenseRowUi.sortMembersCurrentUserFirst(currentGroup, availableMembers), null)
         }
 
         seedSplitSelectionsFromCurrentViews()
         splitStatusText = label("Select members to split among.", 13f, muted, true)
-        cardView.addView(splitStatusText, matchWrap())
+        cardView.addView(splitStatusText, margins(top = 6))
         return cardView
     }
 
@@ -1661,7 +2053,7 @@ class AddExpenseActivity : AppCompatActivity() {
     private fun updateSplitModeUi() {
         fun style(tab: TextView?, active: Boolean) {
             tab ?: return
-            tab.background = if (active) rounded(green, 9) else null
+            tab.background = if (active) rounded(green, 11) else rounded(themePalette.canvas, 11, line)
             tab.setTextColor(if (active) Color.WHITE else ink)
         }
         val isUnequal = splitMode == SplitInputMode.AMOUNT || splitMode == SplitInputMode.PERCENT
@@ -1675,9 +2067,9 @@ class AddExpenseActivity : AppCompatActivity() {
         val multiFam = isMultiFamilySplitUi()
         splitModeHintText.text = when (splitMode) {
             SplitInputMode.EQUAL_FAMILY ->
-                "Split equally across selected families, and 1:1 among members inside each family."
+                "Split equally across selected sub-groups, and equally among members inside each."
             SplitInputMode.EQUAL_PERSON -> if (multiFam) {
-                "Split equally across all selected people, regardless of family."
+                "Split equally across all selected people, regardless of sub-group."
             } else {
                 "Selected people owe an equal share of the total."
             }
@@ -1685,40 +2077,11 @@ class AddExpenseActivity : AppCompatActivity() {
             SplitInputMode.PERCENT -> "Enter each person's percentage (must add up to 100%)."
         }
 
+        splitCardUpdaters.values.forEach { it() }
         if (multiFam) {
-            val showMemberField = isUnequal
             familyBuckets.forEach { bucket ->
                 splitFamilyRatioInputs[bucket.key]?.visibility = View.GONE
                 splitFamilyCalcLabels[bucket.key]?.visibility = View.VISIBLE
-            }
-            availableMembers.forEach { member ->
-                val checked = splitMemberChecks[member.id]?.isChecked == true
-                splitShareInputs[member.id]?.apply {
-                    visibility = if (showMemberField) View.VISIBLE else View.GONE
-                    isEnabled = checked && showMemberField
-                    alpha = if (checked) 1f else 0.45f
-                    hint = if (splitMode == SplitInputMode.PERCENT) "0%" else "0.00"
-                }
-                splitCalcLabels[member.id]?.visibility = if ((checked && !showMemberField) || (checked && splitMode == SplitInputMode.PERCENT)) {
-                    View.VISIBLE
-                } else {
-                    View.GONE
-                }
-            }
-        } else {
-            availableMembers.forEach { member ->
-                val checked = splitMemberChecks[member.id]?.isChecked == true
-                val field = splitShareInputs[member.id] ?: return@forEach
-                val editable = checked && isUnequal
-                field.isEnabled = editable
-                field.alpha = if (checked) 1f else 0.45f
-                field.hint = if (splitMode == SplitInputMode.PERCENT) "0%" else "0.00"
-                splitCalcLabels[member.id]?.visibility =
-                    if (splitMode == SplitInputMode.PERCENT && checked) {
-                        View.VISIBLE
-                    } else {
-                        View.GONE
-                    }
             }
         }
     }
@@ -1747,7 +2110,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 val count = bucket.members.size
                 val includedCount = includedMembersForBucket(bucket).size
                 val labelText = when {
-                    count == 0 -> "Paid as family"
+                    count == 0 -> "Paid as sub-group"
                     includedCount == 1 && count > 1 -> "1 of $count included"
                     count == 1 -> "1 member"
                     clean > 0.0 && includedCount < count -> "$includedCount of $count included · ₹${formatAmount(clean / includedCount)} each paid"
@@ -1769,6 +2132,7 @@ class AddExpenseActivity : AppCompatActivity() {
             }
         }
         applyAmountStatus(splitPayersStatusText, total, sum, hasInvalid)
+        onLedgerPayerSummaryChanged?.invoke()
     }
 
     private fun updateSharedSummary(total: Double) {
@@ -1802,7 +2166,7 @@ class AddExpenseActivity : AppCompatActivity() {
         val anySelectedFamily = isMultiFamilySplitUi() &&
             familyBuckets.any { selectedTargetIdsForBucket(it).isNotEmpty() }
         if (checkedMembers.isEmpty() && !anySelectedFamily) {
-            splitStatusText.text = "Select at least one family or person to split with."
+            splitStatusText.text = "Select at least one sub-group or person to split with."
             splitStatusText.setTextColor(red)
             return
         }
@@ -1836,8 +2200,8 @@ class AddExpenseActivity : AppCompatActivity() {
                     splitStatusText.setTextColor(muted)
                 } else {
                     splitStatusText.text =
-                        "✓ ${activeInputs.size} ${if (activeInputs.size == 1) "family" else "families"} · ₹${formatAmount(total / activeInputs.size)} per family"
-                    splitStatusText.setTextColor(green)
+                        "✓ ${activeInputs.size} ${if (activeInputs.size == 1) "sub-group" else "sub-groups"} · ₹${formatAmount(total / activeInputs.size)} per sub-group"
+                    splitStatusText.setTextColor(accent)
                 }
             } else {
                 val allTargets = familyBuckets.flatMap { selectedTargetIdsForBucket(it) }
@@ -1864,7 +2228,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 } else {
                     splitStatusText.text =
                         "✓ ${allTargets.size} ${if (allTargets.size == 1) "person" else "people"} · ₹${formatAmount(total / allTargets.size)} each"
-                    splitStatusText.setTextColor(green)
+                    splitStatusText.setTextColor(accent)
                 }
             }
             return
@@ -1878,13 +2242,17 @@ class AddExpenseActivity : AppCompatActivity() {
                     availableMembers.forEach { m ->
                         val amt = shares[m.id]
                         splitShareInputs[m.id]?.setText(if (amt != null) formatEditableNumber(amt) else "")
+                        splitCalcLabels[m.id]?.text = if (amt != null) "₹${formatEditableNumber(amt)}" else "—"
                     }
                     val each = total / checkedMembers.size
                     splitStatusText.text =
                         "✓ ${checkedMembers.size} ${if (checkedMembers.size == 1) "person" else "people"} · ₹${formatAmount(each)} each"
-                    splitStatusText.setTextColor(green)
+                    splitStatusText.setTextColor(accent)
                 } else {
-                    availableMembers.forEach { m -> splitShareInputs[m.id]?.setText("") }
+                    availableMembers.forEach { m ->
+                        splitShareInputs[m.id]?.setText("")
+                        splitCalcLabels[m.id]?.text = if (splitMemberChecks[m.id]?.isChecked == true) "₹0" else "—"
+                    }
                     splitStatusText.text = "Enter a total amount greater than zero."
                     splitStatusText.setTextColor(muted)
                 }
@@ -1953,7 +2321,7 @@ class AddExpenseActivity : AppCompatActivity() {
             }
             abs(pctSum - 100.0) <= PERCENT_TOLERANCE -> {
                 statusView.text = "✓ Entered ${formatEditableNumber(pctSum)}% matches total (₹${formatAmount(total)})"
-                statusView.setTextColor(green)
+                statusView.setTextColor(accent)
             }
             pctSum < 100.0 -> {
                 statusView.text =
@@ -1980,7 +2348,7 @@ class AddExpenseActivity : AppCompatActivity() {
             }
             abs(sum - total) <= MATCH_TOLERANCE -> {
                 statusView.text = "✓ Entered ₹${formatAmount(sum)} matches total"
-                statusView.setTextColor(green)
+                statusView.setTextColor(accent)
             }
             sum < total -> {
                 statusView.text =
@@ -1995,22 +2363,116 @@ class AddExpenseActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderSubcategoryChips(category: String) {
+    private fun refreshCategoryAndRightSlot() {
+        val cat = selectedCategory
+        if (cat.isNullOrBlank()) {
+            categoryFieldText.text = "Select"
+            categoryFieldText.setTextColor(muted)
+            categoryFieldText.typeface = Typeface.DEFAULT
+            categoryFieldBox.background = rounded(themePalette.canvas, 14, line)
+            noteLabelText.text = "Note (optional)"
+            switchToSubcategoryLink.visibility = View.GONE
+            noteCol.visibility = View.VISIBLE
+            subcategoryCol.visibility = View.GONE
+            return
+        }
+        categoryFieldText.text = cat
+        categoryFieldText.setTextColor(ink)
+        categoryFieldText.typeface = Typeface.DEFAULT_BOLD
+        categoryFieldBox.background = rounded(themePalette.canvas, 14, line)
+
+        val subItems = ExpenseSubcategories.itemsFor(cat)
+        if (cat.equals("Other", ignoreCase = true) || subItems.isEmpty()) {
+            selectedSubcategory = null
+            noteLabelText.text = "Note (optional)"
+            switchToSubcategoryLink.visibility = View.GONE
+            noteCol.visibility = View.VISIBLE
+            subcategoryCol.visibility = View.GONE
+        } else if (selectedSubcategory.equals("Other", ignoreCase = true)) {
+            noteLabelText.text = "Note"
+            switchToSubcategoryLink.visibility = View.VISIBLE
+            noteCol.visibility = View.VISIBLE
+            subcategoryCol.visibility = View.GONE
+        } else {
+            noteCol.visibility = View.GONE
+            subcategoryCol.visibility = View.VISIBLE
+            val matchedItem = ExpenseSubcategories.findItem(cat, selectedSubcategory)
+            if (matchedItem != null) {
+                subcategoryFieldIcon.setImageDrawable(
+                    ExpenseSubcategories.iconDrawable(matchedItem.pathData, accent)
+                )
+                subcategoryFieldIcon.visibility = View.VISIBLE
+                subcategoryFieldText.text = matchedItem.name
+                subcategoryFieldText.setTextColor(ink)
+                subcategoryFieldText.typeface = Typeface.DEFAULT_BOLD
+            } else {
+                subcategoryFieldIcon.visibility = View.GONE
+                subcategoryFieldText.text = "Select"
+                subcategoryFieldText.setTextColor(muted)
+                subcategoryFieldText.typeface = Typeface.DEFAULT
+            }
+        }
+    }
+
+    private fun showSubcategoryPopup(category: String) {
         val items = ExpenseSubcategories.itemsFor(category)
-        subcategorySection.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
-        subcategoryGridContainer.removeAllViews()
         if (items.isEmpty()) return
-        subcategoryGridContainer.addView(
+        lateinit var dialog: AlertDialog
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            label(category, 18f, ink, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        if (!selectedSubcategory.isNullOrBlank()) {
+            header.addView(
+                TextView(this).apply {
+                    text = "Clear"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(muted)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    background = rounded(themePalette.surfaceMuted, 10)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        selectedSubcategory = null
+                        refreshCategoryAndRightSlot()
+                        dialog.dismiss()
+                    }
+                }
+            )
+        }
+        content.addView(header, margins(bottom = 14))
+
+        val gridScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+        }
+        gridScroll.addView(
             ExpenseSubcategories.buildIconChipGrid(
                 activity = this,
                 category = category,
                 selectedSubcategory = selectedSubcategory
             ) { picked ->
                 selectedSubcategory = picked
-                renderSubcategoryChips(category)
-            },
-            matchWrap()
+                refreshCategoryAndRightSlot()
+                dialog.dismiss()
+            }
         )
+        content.addView(gridScroll, matchWrap())
+
+        dialog = AlertDialog.Builder(this)
+            .setView(content)
+            .create()
+        dialog.window?.setBackgroundDrawable(rounded(themePalette.surface, 22))
+        dialog.show()
     }
 
     private fun saveEntry() {
@@ -2091,7 +2553,7 @@ class AddExpenseActivity : AppCompatActivity() {
         val anySelectedFamily = isMultiFamilySplitUi() &&
             familyBuckets.any { selectedTargetIdsForBucket(it).isNotEmpty() }
         if (checkedMembers.isEmpty() && !anySelectedFamily) {
-            splitStatusText.text = "Select at least one family or person to split with."
+            splitStatusText.text = "Select at least one sub-group or person to split with."
             splitStatusText.setTextColor(red)
             return
         }
@@ -2203,12 +2665,19 @@ class AddExpenseActivity : AppCompatActivity() {
             return
         }
         val payer = overridePayer ?: availableMembers.getOrNull(payerInput.selectedItemPosition) ?: return
-        val category = categoryInput.selectedItem.toString()
+        val category = selectedCategory ?: run {
+            categoryFieldBox.background = rounded(themePalette.canvas, 14, red)
+            Toast.makeText(this, "Please select a category", Toast.LENGTH_SHORT).show()
+            return
+        }
         val note = noteInput.text.toString().trim()
-        val dateStr = ExpenseDateTime.formatForStorage(selectedDateTime)
+        val dateStr = if (isEditMode && !dateTimeEdited && initialRawDate != null) {
+            initialRawDate!!
+        } else {
+            ExpenseDateTime.formatForStorage(selectedDateTime)
+        }
         val paymentMethodValue = resolveSelectedPaymentMethod()
         val successMsg = if (isEditMode) "Expense updated" else "Expense added"
-        saveButton.isEnabled = false
 
         val rawMemberNames = buildMap {
             availableMembers.forEach { m -> put(m.id, m.name) }
@@ -2235,6 +2704,12 @@ class AddExpenseActivity : AppCompatActivity() {
                     rawMemberNames = rawMemberNames,
                     newPaymentMethod = paymentMethodValue
                 )
+                if (editChanges.isEmpty()) {
+                    Toast.makeText(this, "No changes made", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return
+                }
+                saveButton.isEnabled = false
                 repository.replaceSplitWithExpense(
                     groupId = groupId,
                     existingExpenses = existingSharedItems,
@@ -2276,6 +2751,12 @@ class AddExpenseActivity : AppCompatActivity() {
                     rawMemberNames = rawMemberNames,
                     newPaymentMethod = paymentMethodValue
                 )
+                if (editChanges.isEmpty()) {
+                    Toast.makeText(this, "No changes made", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return
+                }
+                saveButton.isEnabled = false
                 repository.updateExpense(
                     expense = existing.copy(
                         paidByMemberId = payer.id,
@@ -2304,6 +2785,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 }
             }
             else -> {
+                saveButton.isEnabled = false
                 repository.addExpense(
                     groupId = groupId,
                     paidByMemberId = payer.id,
@@ -2411,11 +2893,18 @@ class AddExpenseActivity : AppCompatActivity() {
             return
         }
 
-        val category = categoryInput.selectedItem.toString()
+        val category = selectedCategory ?: run {
+            categoryFieldBox.background = rounded(themePalette.canvas, 14, red)
+            Toast.makeText(this, "Please select a category", Toast.LENGTH_SHORT).show()
+            return
+        }
         val note = noteInput.text.toString().trim()
-        val dateStr = ExpenseDateTime.formatForStorage(selectedDateTime)
+        val dateStr = if (isEditMode && !dateTimeEdited && initialRawDate != null) {
+            initialRawDate!!
+        } else {
+            ExpenseDateTime.formatForStorage(selectedDateTime)
+        }
         val paymentMethodValue = resolveSelectedPaymentMethod()
-        saveButton.isEnabled = false
 
         val rawMemberNames = buildMap {
             availableMembers.forEach { m -> put(m.id, m.name) }
@@ -2439,6 +2928,12 @@ class AddExpenseActivity : AppCompatActivity() {
                     rawMemberNames = rawMemberNames,
                     newPaymentMethod = paymentMethodValue
                 )
+                if (editChanges.isEmpty()) {
+                    Toast.makeText(this, "No changes made", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return
+                }
+                saveButton.isEnabled = false
                 repository.updateSplitExpenses(
                     groupId = groupId,
                     splitId = splitId,
@@ -2476,6 +2971,12 @@ class AddExpenseActivity : AppCompatActivity() {
                     rawMemberNames = rawMemberNames,
                     newPaymentMethod = paymentMethodValue
                 )
+                if (editChanges.isEmpty()) {
+                    Toast.makeText(this, "No changes made", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return
+                }
+                saveButton.isEnabled = false
                 repository.updateSplitExpenses(
                     groupId = groupId,
                     splitId = UUID.randomUUID().toString(),
@@ -2500,6 +3001,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 }
             }
             else -> {
+                saveButton.isEnabled = false
                 repository.addSplitExpenses(
                     groupId = groupId,
                     contributions = contributions,
@@ -2638,7 +3140,7 @@ class AddExpenseActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(green)
-            background = rounded(Color.rgb(231, 240, 234), 12)
+            background = rounded(themePalette.primaryLight, 12)
         }
 
     private fun formatEditableNumber(value: Double): String {
@@ -2652,7 +3154,7 @@ class AddExpenseActivity : AppCompatActivity() {
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(17), dp(17), dp(17), dp(17))
-        background = rounded(Color.WHITE, 20, line)
+        background = rounded(themePalette.surface, 20, line)
     }
 
     private fun input(hintText: String, inputTypeValue: Int) = EditText(this).apply {
@@ -2663,7 +3165,7 @@ class AddExpenseActivity : AppCompatActivity() {
         setTextColor(ink)
         setHintTextColor(muted)
         setPadding(dp(14), dp(12), dp(14), dp(12))
-        background = rounded(Color.rgb(247, 249, 247), 14, line)
+        background = rounded(themePalette.canvas, 14, line)
     }
 
     private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {

@@ -8,16 +8,19 @@ import android.os.Bundle
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.WindowCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.auth.FirebaseAuth
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -26,12 +29,15 @@ class AllExpensesActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_GROUP_ID = "expense_group_id"
         const val EXTRA_GROUP_NAME = "expense_group_name"
+        const val EXTRA_FAMILY_KEY = "expense_family_key"
+        const val EXTRA_FAMILY_NAME = "expense_family_name"
     }
-
     private enum class TypeFilter { ALL, EXPENSES, SETTLEMENTS }
 
     private var groupId: String = ""
     private var groupName: String = ""
+    private var filterFamilyKey: String? = null
+    private var filterFamilyName: String? = null
     private var currentGroup: ExpenseGroup? = null
     private var allFamilies: List<GroupFamily> = emptyList()
     private var allMembers: List<GroupMember> = emptyList()
@@ -48,27 +54,29 @@ class AllExpensesActivity : AppCompatActivity() {
     private lateinit var listContainer: LinearLayout
     private var screenCreated = false
 
-    private val ink = Color.rgb(32, 47, 43)
-    private val muted = Color.rgb(111, 126, 120)
-    private val green = Color.rgb(40, 92, 73)
-    private val canvas = Color.rgb(246, 248, 246)
-    private val line = Color.rgb(229, 235, 231)
+    private lateinit var themePalette: AppThemePalette
+    private val ink get() = themePalette.ink
+    private val muted get() = themePalette.muted
+    private val green get() = themePalette.primary
+    private val accent get() = themePalette.primaryText
+    private val canvas get() = themePalette.canvas
+    private val line get() = themePalette.line
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!requireVerifiedSession()) return
+        themePalette = AppTheme.load(this)
         repository = FirestoreExpenseRepository(this)
         groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
         groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
+        filterFamilyKey = intent.getStringExtra(EXTRA_FAMILY_KEY)?.takeIf { it.isNotBlank() }
+        filterFamilyName = intent.getStringExtra(EXTRA_FAMILY_NAME)?.takeIf { it.isNotBlank() }
         activeFilter = ExpenseDateFilter.fromIntent(intent)
         if (groupId.isBlank()) {
             finish()
             return
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
+        AppTheme.applySystemBars(this, themePalette)
         showLoadingScreen()
         loadTransactions()
     }
@@ -76,6 +84,7 @@ class AllExpensesActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!requireVerifiedSession()) return
+        if (::themePalette.isInitialized && AppTheme.syncOrRecreate(this, themePalette.signature)) return
         if (screenCreated) {
             loadTransactions()
         }
@@ -89,13 +98,135 @@ class AllExpensesActivity : AppCompatActivity() {
     }
 
     private fun showLoadingScreen() {
-        val loading = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
             setBackgroundColor(canvas)
-            addView(label("Loading transactions…", 15f, muted, false))
+            setPadding(dp(20), dp(24), dp(20), dp(24))
         }
-        setContentView(loading)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            root.setPadding(
+                dp(20) + insets.left,
+                dp(20) + insets.top,
+                dp(20) + insets.right,
+                dp(24) + insets.bottom
+            )
+            windowInsets
+        }
+
+        val blockColor = themePalette.surfaceMuted
+        // Header skeleton
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M15,6L9,12L15,18", ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(themePalette.surface, 20, line)
+                contentDescription = "Back to group"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { finish() }
+            },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        titleCol.addView(label("All Expenses", 20f, ink, true))
+        titleCol.addView(
+            label(groupName.ifBlank { "Loading…" }, 12f, muted, false).apply {
+                setPadding(0, dp(1), 0, 0)
+            }
+        )
+        topRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(topRow, margins(bottom = 18))
+
+        // Filter chip placeholders
+        val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(72, 92, 84, 76).forEachIndexed { idx, widthDp ->
+            chipsRow.addView(
+                View(this).apply { background = rounded(blockColor, 18) },
+                LinearLayout.LayoutParams(dp(widthDp), dp(34)).apply {
+                    if (idx > 0) marginStart = dp(8)
+                }
+            )
+        }
+        root.addView(chipsRow, margins(bottom = 16))
+
+        // Status pill
+        val statusPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(16), dp(8))
+            background = rounded(themePalette.primaryLight, 20, themePalette.primaryBorder)
+            addView(
+                ProgressBar(this@AllExpensesActivity).apply {
+                    isIndeterminate = true
+                    indeterminateTintList = android.content.res.ColorStateList.valueOf(green)
+                },
+                LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(9) }
+            )
+            addView(label("Loading expenses…", 12.5f, accent, true))
+        }
+        root.addView(
+            statusPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(16)
+            }
+        )
+
+        // Transaction row skeleton cards
+        repeat(5) { idx ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                background = rounded(themePalette.surface, 16, line)
+                alpha = (1f - idx * 0.14f).coerceAtLeast(0.35f)
+            }
+            card.addView(
+                View(this).apply { background = rounded(blockColor, 12) },
+                LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) }
+            )
+            val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            textCol.addView(
+                View(this).apply { background = rounded(blockColor, 6) },
+                LinearLayout.LayoutParams(dp(if (idx % 2 == 0) 136 else 108), dp(13)).apply { bottomMargin = dp(7) }
+            )
+            textCol.addView(
+                View(this).apply { background = rounded(blockColor, 5) },
+                LinearLayout.LayoutParams(dp(if (idx % 2 == 0) 88 else 112), dp(10))
+            )
+            card.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val rightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+            }
+            rightCol.addView(
+                View(this).apply { background = rounded(blockColor, 5) },
+                LinearLayout.LayoutParams(dp(50), dp(10)).apply { bottomMargin = dp(7) }
+            )
+            rightCol.addView(
+                View(this).apply { background = rounded(blockColor, 6) },
+                LinearLayout.LayoutParams(dp(64), dp(14))
+            )
+            card.addView(rightCol)
+            root.addView(card, margins(bottom = 10))
+        }
+
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
     }
 
     private fun createScreen() {
@@ -103,36 +234,74 @@ class AllExpensesActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
         }
-        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val pinnedHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvas)
+        }
+        val headerInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        val headerDivider = View(this).apply {
+            setBackgroundColor(line)
+            alpha = 0f
+        }
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(36), dp(22), dp(30))
+            setPadding(dp(20), dp(8), dp(20), dp(30))
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            headerInner.setPadding(
+                dp(20) + insets.left,
+                dp(16) + insets.top,
+                dp(20) + insets.right,
+                dp(12)
+            )
+            content.setPadding(
+                dp(20) + insets.left,
+                dp(8),
+                dp(20) + insets.right,
+                dp(30) + insets.bottom
+            )
+            windowInsets
         }
 
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(TextView(this).apply {
-            text = "‹"
-            textSize = 30f
-            setTextColor(green)
-            gravity = Gravity.CENTER
-            background = rounded(Color.rgb(231, 240, 234), 16)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            contentDescription = "Back to group"
-            setOnClickListener { finish() }
-        })
+        topRow.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M15,6L9,12L15,18", ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(themePalette.surface, 20, line)
+                contentDescription = "Back to group"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { finish() }
+            },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
         val titleStack = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        titleStack.addView(label("All Expenses", 22f, ink, true).apply {
+        titleStack.addView(label("All Expenses", 20f, ink, true).apply {
+            letterSpacing = -0.02f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        subtitleText = label(groupName, 13f, muted, false).apply {
+        subtitleText = label(groupName, 12f, muted, false).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(1), 0, 0)
         }
         titleStack.addView(subtitleText)
         topRow.addView(titleStack, LinearLayout.LayoutParams(
@@ -140,9 +309,9 @@ class AllExpensesActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             1f
         ).apply {
-            marginStart = dp(14)
+            marginStart = dp(12)
         })
-        content.addView(topRow, margins(bottom = 14))
+        headerInner.addView(topRow)
 
         val filterContainer = FrameLayout(this)
         filterBar = ExpenseDateFilter.FilterBarController(filterContainer, this) { picked ->
@@ -150,13 +319,13 @@ class AllExpensesActivity : AppCompatActivity() {
             renderTransactions(allMembers, allExpenses)
         }
         filterBar.render(activeFilter)
-        content.addView(filterContainer, margins(bottom = 10))
+        headerInner.addView(filterContainer, margins(top = 12, bottom = 8))
 
         typeFilterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        content.addView(typeFilterRow, margins(bottom = 10))
+        headerInner.addView(typeFilterRow, margins(bottom = 8))
 
         val paymentScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -166,7 +335,11 @@ class AllExpensesActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         paymentScroll.addView(paymentFilterContainer)
-        content.addView(paymentScroll, margins(bottom = 14))
+        headerInner.addView(paymentScroll)
+
+        pinnedHeader.addView(headerInner)
+        pinnedHeader.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        root.addView(pinnedHeader)
 
         listContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -174,8 +347,12 @@ class AllExpensesActivity : AppCompatActivity() {
         content.addView(listContainer)
 
         scroll.addView(content)
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            headerDivider.alpha = (scroll.scrollY / dp(16).toFloat()).coerceIn(0f, 1f)
+        }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
     }
 
     private fun loadTransactions() {
@@ -200,10 +377,10 @@ class AllExpensesActivity : AppCompatActivity() {
                 }
                 renderTransactions(details.members, details.expenses, details.families)
             }.onFailure { error ->
-                Log.w("AllExpensesActivity", "Could not load transactions", error)
+                Log.w("AllExpensesActivity", "Could not load expenses", error)
                 Toast.makeText(
                     this,
-                    error.localizedMessage ?: "Couldn't load transactions.",
+                    error.localizedMessage ?: "Couldn't load expenses.",
                     Toast.LENGTH_LONG
                 ).show()
                 if (!screenCreated) finish()
@@ -219,14 +396,33 @@ class AllExpensesActivity : AppCompatActivity() {
         allMembers = members
         allFamilies = families
         allExpenses = expenses
+        val baseExpenses = if (!filterFamilyKey.isNullOrBlank()) {
+            val buckets = MultiFamilyHelper.buildFamilyBuckets(families, members, includeEmptyFamilies = true)
+            val bucket = buckets.firstOrNull { it.key == filterFamilyKey }
+            if (bucket != null) {
+                val famTargetId = bucket.family?.let { MultiFamilyHelper.familyTargetId(it.id) }
+                val famMemberIds = bucket.members.map { it.id }.toSet()
+                val famTargetIds = if (famTargetId != null) famMemberIds + famTargetId else famMemberIds
+                expenses.filter { exp ->
+                    exp.paidByMemberId in famTargetIds ||
+                        exp.resolvedPayers.any { it.memberId in famTargetIds } ||
+                        exp.splitShares.any { it.memberId in famTargetIds }
+                }
+            } else {
+                expenses
+            }
+        } else {
+            expenses
+        }
         if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
+            activeFilter.mode != ExpenseDateFilter.Mode.THIS_MONTH &&
             activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&
-            ExpenseDateFilter.filterExpenses(expenses, activeFilter).isEmpty()
+            ExpenseDateFilter.filterExpenses(baseExpenses, activeFilter).isEmpty()
         ) {
             activeFilter = ExpenseDateFilter.Filter()
         }
-        filterBar.render(activeFilter, expenses)
-        val dateFiltered = ExpenseDateFilter.filterExpenses(expenses, activeFilter)
+        filterBar.render(activeFilter, baseExpenses)
+        val dateFiltered = ExpenseDateFilter.filterExpenses(baseExpenses, activeFilter)
 
         renderTypeFilterChips()
         val typeFiltered = when (typeFilter) {
@@ -251,9 +447,10 @@ class AllExpensesActivity : AppCompatActivity() {
             }
         }
         val displayItems = ExpenseRowUi.groupExpensesForDisplay(filtered)
-        val countLabel = if (displayItems.size == 1) "1 transaction" else "${displayItems.size} transactions"
+        val countLabel = if (displayItems.size == 1) "1 expense" else "${displayItems.size} expenses"
         val periodLabel = activeFilter.displayLabel()
-        subtitleText.text = listOf(groupName.ifBlank { null }, periodLabel, countLabel)
+        val scopeName = filterFamilyName?.takeIf { it.isNotBlank() } ?: groupName.ifBlank { null }
+        subtitleText.text = listOf(scopeName, periodLabel, countLabel)
             .filterNotNull()
             .joinToString(" · ")
 
@@ -264,8 +461,8 @@ class AllExpensesActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(dp(17), dp(22), dp(17), dp(22))
-                background = rounded(Color.WHITE, 20, line)
-                addView(label(if (isSubFiltered) "No matching transactions" else "Nothing here yet", 16f, ink, true))
+                background = rounded(themePalette.surface, 20, line)
+                addView(label(if (isSubFiltered) "No matching expenses" else "Nothing here yet", 16f, ink, true))
                 addView(label(
                     if (isSubFiltered) "Try changing the type or payment method filter."
                     else "Your saved expenses will appear here.",
@@ -310,7 +507,7 @@ class AllExpensesActivity : AppCompatActivity() {
                     setPadding(dp(4), 0, dp(4), dp(8))
                 }
                 sectionHeader.addView(
-                    label(monthTitle, 15f, green, true),
+                    label(monthTitle, 15f, accent, true),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 )
                 sectionHeader.addView(
@@ -373,7 +570,7 @@ class AllExpensesActivity : AppCompatActivity() {
                 setTextColor(if (selected) Color.WHITE else ink)
                 setPadding(dp(14), dp(7), dp(14), dp(7))
                 background = rounded(
-                    if (selected) green else Color.WHITE,
+                    if (selected) green else themePalette.surface,
                     18,
                     if (selected) null else line
                 )
@@ -433,9 +630,9 @@ class AllExpensesActivity : AppCompatActivity() {
                     dp(5)
                 )
                 background = GradientDrawable().apply {
-                    setColor(if (selected) Color.rgb(231, 240, 234) else Color.WHITE)
+                    setColor(if (selected) themePalette.primaryLight else themePalette.surface)
                     cornerRadius = dp(18).toFloat()
-                    setStroke(dp(if (selected) 2 else 1), if (selected) green else line)
+                    setStroke(dp(if (selected) 2 else 1), if (selected) accent else line)
                 }
                 isClickable = true
                 isFocusable = true
@@ -453,7 +650,7 @@ class AllExpensesActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) }
                 )
             }
-            chipRow.addView(label(title, 12f, if (selected) green else ink, true))
+            chipRow.addView(label(title, 12f, if (selected) accent else ink, true))
             paymentFilterContainer.addView(
                 chipRow,
                 LinearLayout.LayoutParams(

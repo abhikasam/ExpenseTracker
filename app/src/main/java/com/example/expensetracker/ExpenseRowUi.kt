@@ -20,10 +20,10 @@ import java.util.Date
 import java.util.Locale
 
 internal object ExpenseRowUi {
-    private val ink = Color.rgb(32, 47, 43)
-    private val muted = Color.rgb(111, 126, 120)
-    private val green = Color.rgb(40, 92, 73)
-    private val line = Color.rgb(229, 235, 231)
+    private val ink get() = AppTheme.current.ink
+    private val muted get() = AppTheme.current.muted
+    private val green get() = AppTheme.current.primary
+    private val line get() = AppTheme.current.line
 
     fun groupExpensesForDisplay(expenses: List<Expense>): List<List<Expense>> {
         val grouped = LinkedHashMap<String, MutableList<Expense>>()
@@ -67,6 +67,11 @@ internal object ExpenseRowUi {
     fun isGroupOwner(group: ExpenseGroup?): Boolean {
         val user = FirebaseAuth.getInstance().currentUser ?: return false
         return group != null && !group.isPersonal && group.ownerUid == user.uid
+    }
+
+    fun canDeleteExpense(group: ExpenseGroup?): Boolean {
+        val user = FirebaseAuth.getInstance().currentUser ?: return false
+        return group != null && group.ownerUid == user.uid
     }
 
     fun canViewActivity(group: ExpenseGroup?): Boolean {
@@ -113,6 +118,149 @@ internal object ExpenseRowUi {
         }
     }
 
+    private const val EDIT_HISTORY_PREFIX = "@@v1|"
+    private const val EDIT_HISTORY_CLEARED_SENTINEL = "@@cleared|1"
+    private const val EDIT_HISTORY_ADDED_HIDDEN_SENTINEL = "@@added_hidden|1"
+    private const val MAX_EDIT_HISTORY_ENTRIES = 20
+
+    fun encodeEditRevision(
+        timestampMillis: Long,
+        actorUid: String?,
+        actorName: String?,
+        changes: List<String>
+    ): String {
+        val safeUid = actorUid.orEmpty().replace("|", " ").replace("\n", " ").trim().take(128)
+        val safeName = actorName.orEmpty().replace("|", " ").replace("\n", " ").trim().take(80)
+        val cleanChanges = changes
+            .map { it.replace("\n", " ").trim().take(240) }
+            .filter { it.isNotEmpty() }
+            .take(12)
+        return "$EDIT_HISTORY_PREFIX$timestampMillis|$safeUid|$safeName|${cleanChanges.joinToString("\n")}"
+            .take(1500)
+    }
+
+    fun encodeEditHistoryEntries(
+        entries: List<EditHistoryEntry>,
+        hideAdded: Boolean = false
+    ): List<String> {
+        val reserved = if (hideAdded) 1 else 0
+        val out = mutableListOf<String>()
+        if (entries.isEmpty()) {
+            out += EDIT_HISTORY_CLEARED_SENTINEL
+        } else {
+            entries.take((MAX_EDIT_HISTORY_ENTRIES - reserved).coerceAtLeast(1)).forEach { entry ->
+                out += encodeEditRevision(
+                    timestampMillis = entry.timestampMillis,
+                    actorUid = entry.actorUid,
+                    actorName = entry.actorName,
+                    changes = entry.changes
+                )
+            }
+        }
+        if (hideAdded) {
+            out += EDIT_HISTORY_ADDED_HIDDEN_SENTINEL
+        }
+        return out
+    }
+
+    fun isAddedActivityHidden(items: List<Expense>): Boolean =
+        items.any { item ->
+            item.lastEditChanges.any { it.trim() == EDIT_HISTORY_ADDED_HIDDEN_SENTINEL }
+        }
+
+    private fun decodeEditHistory(expense: Expense): Pair<List<EditHistoryEntry>, Boolean> {
+        val rawList = expense.lastEditChanges
+        if (rawList.isEmpty()) return emptyList<EditHistoryEntry>() to false
+        val wasCleared = rawList.any { it.trim() == EDIT_HISTORY_CLEARED_SENTINEL }
+        val filteredList = rawList.filter {
+            val t = it.trim()
+            t.isNotEmpty() && t != EDIT_HISTORY_CLEARED_SENTINEL && t != EDIT_HISTORY_ADDED_HIDDEN_SENTINEL
+        }
+        if (wasCleared && filteredList.isEmpty()) {
+            return emptyList<EditHistoryEntry>() to true
+        }
+        val parsed = mutableListOf<EditHistoryEntry>()
+        val legacyLines = mutableListOf<String>()
+        filteredList.forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.startsWith(EDIT_HISTORY_PREFIX)) {
+                val parts = trimmed.removePrefix(EDIT_HISTORY_PREFIX).split("|", limit = 4)
+                if (parts.size == 4) {
+                    val ts = parts[0].toLongOrNull() ?: 0L
+                    val uid = parts[1].takeIf { it.isNotBlank() }
+                    val name = parts[2].takeIf { it.isNotBlank() }
+                    val changes = parts[3].split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+                    if (changes.isNotEmpty() || ts > 0L) {
+                        parsed += EditHistoryEntry(
+                            timestampMillis = ts,
+                            actorUid = uid,
+                            actorName = name,
+                            changes = changes
+                        )
+                    }
+                }
+            } else {
+                legacyLines += trimmed
+            }
+        }
+        if (legacyLines.isNotEmpty()) {
+            parsed += EditHistoryEntry(
+                timestampMillis = expense.updatedAtMillis,
+                actorUid = expense.updatedByUid,
+                actorName = expense.updatedByName,
+                changes = legacyLines
+            )
+        }
+        return parsed to (wasCleared && parsed.isEmpty())
+    }
+
+    fun mergeEditHistory(
+        existing: Expense?,
+        newChanges: List<String>,
+        actorUid: String?,
+        actorName: String?,
+        timestampMillis: Long
+    ): List<String> {
+        val cleanNew = newChanges.map { it.trim().take(240) }.filter { it.isNotEmpty() }
+        val previousEntries = existing?.let { decodeEditHistory(it).first }.orEmpty()
+        val hideAdded = existing?.let { isAddedActivityHidden(listOf(it)) } ?: false
+        val combined = buildList {
+            if (cleanNew.isNotEmpty()) {
+                add(
+                    EditHistoryEntry(
+                        timestampMillis = timestampMillis,
+                        actorUid = actorUid,
+                        actorName = actorName,
+                        changes = cleanNew
+                    )
+                )
+            }
+            addAll(previousEntries)
+        }.take(MAX_EDIT_HISTORY_ENTRIES)
+        return encodeEditHistoryEntries(combined, hideAdded = hideAdded)
+    }
+
+    fun extractEditHistory(items: List<Expense>): List<EditHistoryEntry> {
+        val editedItems = items.filter { it.wasEdited || it.lastEditChanges.isNotEmpty() }
+        if (editedItems.isEmpty()) return emptyList()
+        val primary = editedItems.maxByOrNull { it.updatedAtMillis } ?: return emptyList()
+        val (decoded, wasCleared) = decodeEditHistory(primary)
+        if (wasCleared) return emptyList()
+        if (decoded.isNotEmpty()) {
+            return decoded.sortedByDescending { it.timestampMillis }
+        }
+        // Legacy edited record with no stored diff lines.
+        if (isAddedActivityHidden(items)) return emptyList()
+        return listOf(
+            EditHistoryEntry(
+                timestampMillis = primary.updatedAtMillis,
+                actorUid = primary.updatedByUid,
+                actorName = primary.updatedByName,
+                changes = emptyList()
+            )
+        )
+    }
+
     fun buildAuditDetailText(
         group: ExpenseGroup?,
         members: List<GroupMember>,
@@ -121,22 +269,21 @@ internal object ExpenseRowUi {
         if (!canViewActivity(group) || items.isEmpty()) return null
         val timeFmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
         val lines = mutableListOf<String>()
-        val creator = items
-            .filter { !it.createdByUid.isNullOrBlank() || !it.createdByName.isNullOrBlank() }
-            .minByOrNull { if (it.createdAtMillis > 0L) it.createdAtMillis else Long.MAX_VALUE }
-        creator?.let {
-            val name = resolveAuditActorName(members, it.createdByUid, it.createdByName) ?: return@let
-            val whenText = if (it.createdAtMillis > 0L) " · ${timeFmt.format(Date(it.createdAtMillis))}" else ""
-            lines += "Added by $name$whenText"
+        if (!isAddedActivityHidden(items)) {
+            val creator = items
+                .filter { !it.createdByUid.isNullOrBlank() || !it.createdByName.isNullOrBlank() }
+                .minByOrNull { if (it.createdAtMillis > 0L) it.createdAtMillis else Long.MAX_VALUE }
+            creator?.let {
+                val name = resolveAuditActorName(members, it.createdByUid, it.createdByName) ?: return@let
+                val whenText = if (it.createdAtMillis > 0L) " · ${timeFmt.format(Date(it.createdAtMillis))}" else ""
+                lines += "Added by $name$whenText"
+            }
         }
-        val editor = items
-            .filter { it.wasEdited && (!it.updatedByUid.isNullOrBlank() || !it.updatedByName.isNullOrBlank()) }
-            .maxByOrNull { it.updatedAtMillis }
-        editor?.let {
-            val name = resolveAuditActorName(members, it.updatedByUid, it.updatedByName) ?: return@let
-            val whenText = if (it.updatedAtMillis > 0L) " · ${timeFmt.format(Date(it.updatedAtMillis))}" else ""
+        extractEditHistory(items).forEach { entry ->
+            val name = resolveAuditActorName(members, entry.actorUid, entry.actorName) ?: return@forEach
+            val whenText = if (entry.timestampMillis > 0L) " · ${timeFmt.format(Date(entry.timestampMillis))}" else ""
             lines += "Edited by $name$whenText"
-            it.lastEditChanges.forEach { change -> lines += "• $change" }
+            entry.changes.forEach { change -> lines += "• $change" }
         }
         return if (lines.isEmpty()) null else lines.joinToString("\n")
     }
@@ -322,7 +469,7 @@ internal object ExpenseRowUi {
                         }
                         net < -0.009 -> {
                             primaryAmount = if (paid > 0.0) paid else owed
-                            primaryAmountColor = if (paid > 0.0) ink else Color.rgb(176, 49, 57)
+                            primaryAmountColor = if (paid > 0.0) ink else AppTheme.current.dangerText
                             val toWho = otherPayers.joinToString(", ").ifBlank { "payer" }
                             shareSubtitle = "owes ₹${formatAmount(-net)} to $toWho"
                         }
@@ -371,7 +518,7 @@ internal object ExpenseRowUi {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(activity, 13), dp(activity, 13), dp(activity, 15), dp(activity, 13))
-            background = rounded(activity, Color.WHITE, 18, line)
+            background = rounded(activity, AppTheme.current.surface, 18, line)
             isClickable = true
             isFocusable = true
         }
@@ -389,26 +536,28 @@ internal object ExpenseRowUi {
                 }, LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)))
             } else {
                 row.addView(ImageView(activity).apply {
-                    setImageDrawable(ExpenseSubcategories.iconDrawable("M20,6L9,17L4,12", green))
+                    setImageDrawable(ExpenseSubcategories.iconDrawable("M20,6L9,17L4,12", AppTheme.current.primaryText))
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     setPadding(dp(activity, 10), dp(activity, 10), dp(activity, 10), dp(activity, 10))
-                    background = rounded(activity, Color.rgb(231, 240, 234), 13)
+                    background = rounded(activity, AppTheme.current.primaryLight, 13)
                 }, LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)))
             }
         } else if (subcategoryItem != null) {
+            val iconFg = if (AppTheme.current.isDark) brightenForDark(badgeColor) else badgeColor
             row.addView(ImageView(activity).apply {
-                setImageDrawable(ExpenseSubcategories.iconDrawable(subcategoryItem.pathData, badgeColor))
+                setImageDrawable(ExpenseSubcategories.iconDrawable(subcategoryItem.pathData, iconFg))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setPadding(dp(activity, 10), dp(activity, 10), dp(activity, 10), dp(activity, 10))
                 background = rounded(activity, tint(badgeColor), 13)
             }, LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)))
         } else {
+            val iconFg = if (AppTheme.current.isDark) brightenForDark(badgeColor) else badgeColor
             row.addView(TextView(activity).apply {
                 text = categoryMark(first.category)
                 textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(badgeColor)
+                setTextColor(iconFg)
                 background = rounded(activity, tint(badgeColor), 13)
             }, LinearLayout.LayoutParams(dp(activity, 42), dp(activity, 42)))
         }
@@ -422,7 +571,7 @@ internal object ExpenseRowUi {
             !subcategory.isNullOrBlank() -> "${first.category} · $subcategory"
             else -> first.category
         }
-        details.addView(label(activity, titleText, 15f, if (isSettlementRow) green else ink, true))
+        details.addView(label(activity, titleText, 15f, if (isSettlementRow) AppTheme.current.primaryText else ink, true))
         if (isSettlementRow) {
             val fromName = memberNames[first.resolvedPayers.firstOrNull()?.memberId] ?: "Unknown"
             val toName = memberNames[first.splitShares.firstOrNull()?.memberId] ?: "Unknown"
@@ -441,7 +590,7 @@ internal object ExpenseRowUi {
             if (showMemberTags) {
                 memberTags.forEach { memberName ->
                     tagsContainer.addView(
-                        tagView(activity, memberName, Color.rgb(138, 90, 43), Color.rgb(244, 236, 226))
+                        tagView(activity, memberName, AppTheme.current.tagText, AppTheme.current.tagBg)
                     )
                 }
             }
@@ -532,121 +681,17 @@ internal object ExpenseRowUi {
         members: List<GroupMember> = emptyList(),
         onChanged: () -> Unit
     ) {
-        val first = items.first()
+        val first = items.firstOrNull() ?: return
         val isShared = items.size > 1 || first.resolvedType == EXPENSE_TYPE_SHARED
-        val isSplit = !isShared && first.resolvedType == EXPENSE_TYPE_SPLIT
-        val groupName = group?.name.orEmpty()
-        val auditDetail = buildAuditDetailText(group, members, items)
-        if (isShared) {
-            val total = items.sumOf { it.amount }
-            val splitId = first.splitId
-            AlertDialog.Builder(activity)
-                .setCustomTitle(buildDialogHeader(activity, "${first.category} (Shared · ₹${formatAmount(total)})", auditDetail))
-                .setItems(arrayOf("Edit shared", "Delete shared")) { _, choice ->
-                    if (choice == 0) {
-                        if (!splitId.isNullOrBlank()) {
-                            activity.startActivity(
-                                Intent(activity, AddExpenseActivity::class.java)
-                                    .putExtra(AddExpenseActivity.EXTRA_GROUP_ID, groupId)
-                                    .putExtra(AddExpenseActivity.EXTRA_GROUP_NAME, groupName)
-                                    .putExtra(AddExpenseActivity.EXTRA_SPLIT_ID, splitId)
-                            )
-                        } else {
-                            val labels = items.map { entry ->
-                                val payerName = memberNames[entry.paidByMemberId] ?: "Unknown"
-                                "$payerName · ₹${formatAmount(entry.amount)}"
-                            }.toTypedArray()
-                            AlertDialog.Builder(activity)
-                                .setTitle("Shared contributions")
-                                .setItems(labels) { _, index ->
-                                    activity.startActivity(
-                                        Intent(activity, AddExpenseActivity::class.java)
-                                            .putExtra(AddExpenseActivity.EXTRA_GROUP_ID, groupId)
-                                            .putExtra(AddExpenseActivity.EXTRA_GROUP_NAME, groupName)
-                                            .putExtra(AddExpenseActivity.EXTRA_EXPENSE_ID, items[index].id)
-                                    )
-                                }
-                                .setPositiveButton("Close", null)
-                                .show()
-                        }
-                    } else {
-                        AlertDialog.Builder(activity)
-                            .setMessage("Delete this entire shared expense (${items.size} contributions)?")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Delete") { _, _ ->
-                                repository.deleteSplitExpenses(groupId, items.map { it.id }) { result ->
-                                    if (activity.isFinishing || activity.isDestroyed) return@deleteSplitExpenses
-                                    result.onSuccess { onChanged() }
-                                        .onFailure { error ->
-                                            Log.w("ExpenseRowUi", "Delete shared expense failed", error)
-                                            Toast.makeText(activity, "Couldn't delete shared expense.", Toast.LENGTH_LONG).show()
-                                        }
-                                }
-                            }
-                            .show()
-                    }
-                }
-                .show()
-        } else if (items.first().isSettlement) {
-            val expense = items.first()
-            val fromName = memberNames[expense.resolvedPayers.firstOrNull()?.memberId] ?: "Unknown"
-            val toName = memberNames[expense.splitShares.firstOrNull()?.memberId] ?: "Unknown"
-            val detail = buildString {
-                append("$fromName paid $toName · ₹${formatAmount(expense.amount)}")
-                if (expense.note.isNotBlank()) append("\n${expense.note}")
-                if (!auditDetail.isNullOrBlank()) append("\n$auditDetail")
-            }
-            AlertDialog.Builder(activity)
-                .setCustomTitle(buildDialogHeader(activity, "Settlement", detail))
-                .setItems(arrayOf("Delete settlement")) { _, _ ->
-                    AlertDialog.Builder(activity)
-                        .setMessage("Delete this settlement? Balances will revert.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Delete") { _, _ ->
-                            repository.deleteExpense(groupId, expense.id) { result ->
-                                if (activity.isFinishing || activity.isDestroyed) return@deleteExpense
-                                result.onSuccess { onChanged() }
-                                    .onFailure { error ->
-                                        Log.w("ExpenseRowUi", "Delete settlement failed", error)
-                                        Toast.makeText(activity, "Couldn't delete settlement.", Toast.LENGTH_LONG).show()
-                                    }
-                            }
-                        }
-                        .show()
-                }
-                .show()
+        val intent = Intent(activity, ExpenseDetailsActivity::class.java)
+            .putExtra(ExpenseDetailsActivity.EXTRA_GROUP_ID, groupId)
+            .putExtra(ExpenseDetailsActivity.EXTRA_GROUP_NAME, group?.name.orEmpty())
+        if (isShared && !first.splitId.isNullOrBlank()) {
+            intent.putExtra(ExpenseDetailsActivity.EXTRA_SPLIT_ID, first.splitId)
         } else {
-            val expense = items.first()
-            val title = if (isSplit) "${expense.category} (Split · ₹${formatAmount(expense.amount)})" else expense.category
-            AlertDialog.Builder(activity)
-                .setCustomTitle(buildDialogHeader(activity, title, auditDetail))
-                .setItems(arrayOf("Edit", "Delete")) { _, choice ->
-                    if (choice == 0) {
-                        activity.startActivity(
-                            Intent(activity, AddExpenseActivity::class.java)
-                                .putExtra(AddExpenseActivity.EXTRA_GROUP_ID, groupId)
-                                .putExtra(AddExpenseActivity.EXTRA_GROUP_NAME, groupName)
-                                .putExtra(AddExpenseActivity.EXTRA_EXPENSE_ID, expense.id)
-                        )
-                    } else {
-                        AlertDialog.Builder(activity)
-                            .setMessage("Delete this expense?")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Delete") { _, _ ->
-                                repository.deleteExpense(groupId, expense.id) { result ->
-                                    if (activity.isFinishing || activity.isDestroyed) return@deleteExpense
-                                    result.onSuccess { onChanged() }
-                                        .onFailure { error ->
-                                            Log.w("ExpenseRowUi", "Delete expense failed", error)
-                                            Toast.makeText(activity, "Couldn't delete expense.", Toast.LENGTH_LONG).show()
-                                        }
-                                }
-                            }
-                            .show()
-                    }
-                }
-                .show()
+            intent.putExtra(ExpenseDetailsActivity.EXTRA_EXPENSE_ID, first.id)
         }
+        activity.startActivity(intent)
     }
 
     private fun tagView(activity: Activity, textValue: String, textColor: Int, bgColor: Int) =
@@ -760,13 +805,31 @@ internal object ExpenseRowUi {
         "Health" -> Color.rgb(75, 145, 116)
         "Entertainment" -> Color.rgb(186, 105, 119)
         "Home Utilities" -> Color.rgb(86, 134, 130)
-        else -> green
+        else -> AppTheme.current.primaryText
     }
 
-    private fun tint(color: Int): Int = Color.rgb(
-        (Color.red(color) * 0.13 + 255 * 0.87).toInt(),
-        (Color.green(color) * 0.13 + 255 * 0.87).toInt(),
-        (Color.blue(color) * 0.13 + 255 * 0.87).toInt()
+    private fun tint(color: Int): Int {
+        val palette = AppTheme.current
+        return if (palette.isDark) {
+            val base = palette.surface
+            Color.rgb(
+                (Color.red(color) * 0.24 + Color.red(base) * 0.76).toInt(),
+                (Color.green(color) * 0.24 + Color.green(base) * 0.76).toInt(),
+                (Color.blue(color) * 0.24 + Color.blue(base) * 0.76).toInt()
+            )
+        } else {
+            Color.rgb(
+                (Color.red(color) * 0.13 + 255 * 0.87).toInt(),
+                (Color.green(color) * 0.13 + 255 * 0.87).toInt(),
+                (Color.blue(color) * 0.13 + 255 * 0.87).toInt()
+            )
+        }
+    }
+
+    private fun brightenForDark(color: Int): Int = Color.rgb(
+        (Color.red(color) * 0.68 + 255 * 0.32).toInt(),
+        (Color.green(color) * 0.68 + 255 * 0.32).toInt(),
+        (Color.blue(color) * 0.68 + 255 * 0.32).toInt()
     )
 
     private fun categoryMark(category: String): String = when (category) {

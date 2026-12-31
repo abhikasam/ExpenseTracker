@@ -4,9 +4,11 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -19,6 +21,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -26,7 +30,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.auth.FirebaseAuth
 import java.util.Locale
@@ -47,6 +50,7 @@ class SettleUpActivity : AppCompatActivity() {
         const val EXTRA_TO_OTHER_FAMILIES = "to_other_families"
 
         internal val PAYMENT_METHODS = listOf(
+            "Cash",
             "PhonePe",
             "GPay",
             "CRED",
@@ -56,7 +60,6 @@ class SettleUpActivity : AppCompatActivity() {
             "Net Banking",
             "Bank Transfer",
             "Credit Card",
-            "Cash",
             "Other"
         )
 
@@ -111,7 +114,17 @@ class SettleUpActivity : AppCompatActivity() {
                         strokePaint.color = Color.rgb(66, 133, 244)
                         canvas.drawLine(cx, cy, cx + arcR, cy, strokePaint)
                     }
-                    normalized.contains("cred") -> {
+                    normalized.contains("credit") || normalized.contains("card") -> {
+                        fillPaint.color = Color.rgb(63, 81, 133)
+                        canvas.drawCircle(cx, cy, r, fillPaint)
+                        strokePaint.color = Color.WHITE
+                        strokePaint.strokeWidth = size * 0.06f
+                        val cardRect = RectF(cx - size * 0.24f, cy - size * 0.16f, cx + size * 0.24f, cy + size * 0.16f)
+                        canvas.drawRoundRect(cardRect, size * 0.05f, size * 0.05f, strokePaint)
+                        canvas.drawLine(cx - size * 0.24f, cy - size * 0.04f, cx + size * 0.24f, cy - size * 0.04f, strokePaint)
+                        canvas.drawLine(cx - size * 0.14f, cy + size * 0.07f, cx - size * 0.02f, cy + size * 0.07f, strokePaint)
+                    }
+                    normalized == "cred" || Regex("\\bcred\\b").containsMatchIn(normalized) -> {
                         fillPaint.color = Color.rgb(20, 20, 22)
                         canvas.drawCircle(cx, cy, r, fillPaint)
                         strokePaint.color = Color.WHITE
@@ -197,16 +210,6 @@ class SettleUpActivity : AppCompatActivity() {
                         }
                         canvas.drawPath(arrows, strokePaint)
                     }
-                    normalized.contains("credit") || normalized.contains("card") -> {
-                        fillPaint.color = Color.rgb(63, 81, 133)
-                        canvas.drawCircle(cx, cy, r, fillPaint)
-                        strokePaint.color = Color.WHITE
-                        strokePaint.strokeWidth = size * 0.06f
-                        val cardRect = RectF(cx - size * 0.24f, cy - size * 0.16f, cx + size * 0.24f, cy + size * 0.16f)
-                        canvas.drawRoundRect(cardRect, size * 0.05f, size * 0.05f, strokePaint)
-                        canvas.drawLine(cx - size * 0.24f, cy - size * 0.04f, cx + size * 0.24f, cy - size * 0.04f, strokePaint)
-                        canvas.drawLine(cx - size * 0.14f, cy + size * 0.07f, cx - size * 0.02f, cy + size * 0.07f, strokePaint)
-                    }
                     normalized.contains("cash") -> {
                         fillPaint.color = Color.rgb(46, 125, 50)
                         canvas.drawCircle(cx, cy, r, fillPaint)
@@ -264,6 +267,13 @@ class SettleUpActivity : AppCompatActivity() {
     private var excludeFamilyKey: String? = null
     private var fromOtherFamilies = false
     private var toOtherFamilies = false
+    private val isManualMode: Boolean
+        get() = fromMemberId.isNullOrBlank() &&
+            toMemberId.isNullOrBlank() &&
+            fromFamilyKey.isNullOrBlank() &&
+            toFamilyKey.isNullOrBlank() &&
+            !fromOtherFamilies &&
+            !toOtherFamilies
 
     private var currentGroup: ExpenseGroup? = null
     private var members: List<GroupMember> = emptyList()
@@ -281,13 +291,15 @@ class SettleUpActivity : AppCompatActivity() {
     private lateinit var customMethodInput: EditText
     private lateinit var saveButton: Button
 
-    private val ink = Color.rgb(32, 47, 43)
-    private val muted = Color.rgb(111, 126, 120)
-    private val green = Color.rgb(40, 92, 73)
-    private val greenBg = Color.rgb(231, 240, 234)
-    private val canvas = Color.rgb(246, 248, 246)
-    private val line = Color.rgb(229, 235, 231)
-    private val fieldBg = Color.rgb(247, 249, 247)
+    private lateinit var themePalette: AppThemePalette
+    private val ink get() = themePalette.ink
+    private val muted get() = themePalette.muted
+    private val green get() = themePalette.primary
+    private val accent get() = themePalette.primaryText
+    private val greenBg get() = themePalette.primaryLight
+    private val canvas get() = themePalette.canvas
+    private val line get() = themePalette.line
+    private val fieldBg get() = themePalette.canvas
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -296,6 +308,7 @@ class SettleUpActivity : AppCompatActivity() {
             finish()
             return
         }
+        themePalette = AppTheme.load(this)
         groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
         groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
         suggestedAmount = intent.getDoubleExtra(EXTRA_SUGGESTED_AMOUNT, 0.0)
@@ -313,22 +326,69 @@ class SettleUpActivity : AppCompatActivity() {
             return
         }
         repository = FirestoreExpenseRepository(this)
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
+        AppTheme.applySystemBars(this, themePalette)
         showLoading()
         loadData()
     }
 
     private fun showLoading() {
-        val box = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
             setBackgroundColor(canvas)
-            addView(label("Loading settlement…", 15f, muted, false))
+            setPadding(dp(20), dp(20), dp(20), dp(24))
         }
-        setContentView(box)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            root.setPadding(
+                dp(20) + insets.left,
+                dp(20) + insets.top,
+                dp(20) + insets.right,
+                dp(24) + insets.bottom
+            )
+            windowInsets
+        }
+        val block = themePalette.surfaceMuted
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M15,6L9,12L15,18", ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(themePalette.surface, 20, line)
+                contentDescription = "Back"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { finish() }
+            },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        titleCol.addView(label(if (isManualMode) "Add settlement" else "Settle up", 20f, ink, true))
+        titleCol.addView(label(groupName.ifBlank { "Loading…" }, 12f, muted, false))
+        topRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(topRow, margins(bottom = 18))
+        root.addView(
+            View(this).apply { background = rounded(greenBg, 22) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(110)).apply { bottomMargin = dp(14) }
+        )
+        root.addView(
+            View(this).apply { background = rounded(themePalette.surface, 18, line) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(148)).apply { bottomMargin = dp(12) }
+        )
+        root.addView(
+            View(this).apply { background = rounded(block, 18) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(104))
+        )
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
     }
 
     private fun loadData() {
@@ -362,8 +422,18 @@ class SettleUpActivity : AppCompatActivity() {
                     otherFamilies = toOtherFamilies,
                     buckets = buckets
                 )
-                selectedFromId = defaultSelection(fromOptions)
-                selectedToId = defaultSelection(toOptions, avoidId = selectedFromId)
+                if (isManualMode) {
+                    selectedFromId = null
+                    selectedToId = null
+                } else {
+                    selectedFromId = defaultSelection(fromOptions)
+                    selectedToId = defaultSelection(toOptions, avoidId = selectedFromId)
+                }
+                if (isManualMode && fromOptions.size < 2) {
+                    Toast.makeText(this, "Add at least 2 members to record a settlement.", Toast.LENGTH_LONG).show()
+                    finish()
+                    return@onSuccess
+                }
                 if (fromOptions.isEmpty() || toOptions.isEmpty()) {
                     Toast.makeText(this, "Couldn't resolve settlement participants.", Toast.LENGTH_LONG).show()
                     finish()
@@ -447,7 +517,45 @@ class SettleUpActivity : AppCompatActivity() {
                 }
             }
         }
-        return emptyList()
+        val isMultiFam = currentGroup?.isMultiFamily == true && families.isNotEmpty()
+        if (isMultiFam) {
+            val orderedBuckets = ExpenseRowUi.sortFamilyBucketsCurrentUserFirst(currentGroup, buckets)
+            return buildList {
+                orderedBuckets.forEach { bucket ->
+                    if (bucket.members.isEmpty()) {
+                        bucket.family?.let { fam ->
+                            add(
+                                TargetOption(
+                                    id = MultiFamilyHelper.familyTargetId(fam.id),
+                                    label = fam.name,
+                                    subtitle = "No members added yet",
+                                    isFamily = true
+                                )
+                            )
+                        }
+                    } else {
+                        ExpenseRowUi.sortMembersCurrentUserFirst(currentGroup, bucket.members).forEach { m ->
+                            add(
+                                TargetOption(
+                                    id = m.id,
+                                    label = ExpenseRowUi.displayMemberName(currentGroup, m),
+                                    subtitle = bucket.name,
+                                    isFamily = false
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return ExpenseRowUi.sortMembersCurrentUserFirst(currentGroup, members).map { m ->
+            TargetOption(
+                id = m.id,
+                label = ExpenseRowUi.displayMemberName(currentGroup, m),
+                subtitle = null,
+                isFamily = false
+            )
+        }
     }
 
     private fun defaultSelection(options: List<TargetOption>, avoidId: String? = null): String? {
@@ -469,123 +577,119 @@ class SettleUpActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
         }
-        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val pinnedHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvas)
+        }
+        val headerInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        val headerDivider = View(this).apply {
+            setBackgroundColor(line)
+            alpha = 0f
+        }
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(40))
+            setPadding(dp(20), dp(8), dp(20), dp(36))
         }
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, windowInsets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            content.setPadding(
+            headerInner.setPadding(
                 dp(20) + insets.left,
                 dp(16) + insets.top,
                 dp(20) + insets.right,
-                dp(30) + insets.bottom
+                dp(12)
+            )
+            content.setPadding(
+                dp(20) + insets.left,
+                dp(8),
+                dp(20) + insets.right,
+                dp(32) + insets.bottom
             )
             windowInsets
         }
 
+        // Edge-to-edge themed top header
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(TextView(this).apply {
-            text = "‹"
-            textSize = 30f
-            setTextColor(green)
-            gravity = Gravity.CENTER
-            background = rounded(greenBg, 16)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            contentDescription = "Back"
-            setOnClickListener { finish() }
+        topRow.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M15,6L9,12L15,18", ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(themePalette.surface, 20, line)
+                contentDescription = "Back"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { finish() }
+            },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        titleCol.addView(label(if (isManualMode) "Add settlement" else "Settle up", 20f, ink, true).apply {
+            letterSpacing = -0.02f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         })
-        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(label("Settle up", 22f, ink, true))
         if (groupName.isNotBlank()) {
-            titleCol.addView(label(groupName, 13f, muted, false).apply {
+            titleCol.addView(label(groupName, 12f, muted, false).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(1), 0, 0)
             })
         }
-        topRow.addView(
-            titleCol,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(14)
-            }
-        )
-        content.addView(topRow, margins(bottom = 18))
+        topRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerInner.addView(topRow)
+        pinnedHeader.addView(headerInner)
+        pinnedHeader.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        root.addView(pinnedHeader)
 
-        val fromTitle = fromLabel.ifBlank { fromOptions.first().label }
-        val toTitle = toLabel.ifBlank { toOptions.first().label }
+        // Gradient hero card (matches dashboard & group screen)
+        val heroFlowText = label("", 20f, Color.WHITE, true).apply {
+            letterSpacing = -0.01f
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        fun refreshHeroFlow() {
+            val fromTitle = fromOptions.firstOrNull { it.id == selectedFromId }?.label
+                ?: if (isManualMode) "Select payer" else fromLabel.ifBlank { fromOptions.first().label }
+            val toTitle = toOptions.firstOrNull { it.id == selectedToId }?.label
+                ?: if (isManualMode) "receiver" else toLabel.ifBlank { toOptions.first().label }
+            heroFlowText.text = "$fromTitle → $toTitle"
+        }
+        refreshHeroFlow()
+
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(18))
-            background = rounded(green, 22)
+            background = HeroCardDrawable(green, themePalette.primaryMid, dp(22).toFloat())
+            elevation = dp(4).toFloat()
         }
-        hero.addView(label("SETTLEMENT", 11f, Color.rgb(200, 220, 207), true))
+        hero.addView(label("SETTLEMENT", 10.5f, themePalette.primaryOnDarkMuted, true).apply {
+            letterSpacing = 0.08f
+        })
+        hero.addView(heroFlowText)
         hero.addView(
-            label("$fromTitle → $toTitle", 19f, Color.WHITE, true).apply {
-                setPadding(0, dp(6), 0, dp(4))
+            label("Records a payment to settle the balance without affecting total spending.", 12f, themePalette.primaryOnDarkMuted, false).apply {
+                setLineSpacing(dp(2).toFloat(), 1f)
             }
-        )
-        hero.addView(
-            label("Records a payment to settle the balance without affecting total spending.", 12.5f, Color.rgb(210, 228, 215), false)
         )
         content.addView(hero, margins(bottom = 14))
 
-        val isFromFixed = !fromMemberId.isNullOrBlank()
-        val isToFixed = !toMemberId.isNullOrBlank()
-
-        content.addView(
-            buildParticipantCard(
-                title = "Paid by",
-                subtitle = if (isFromFixed) "Fixed to the member who owes" else "Select the member who paid",
-                options = fromOptions,
-                isFixed = isFromFixed,
-                getSelectedId = { selectedFromId },
-                onSelect = { id -> selectedFromId = id }
-            ),
-            margins(bottom = 12)
-        )
-
-        content.addView(
-            buildParticipantCard(
-                title = "Contribution to (received by)",
-                subtitle = if (isToFixed) "Fixed to the member being paid" else "Select the member who received it",
-                options = toOptions,
-                isFixed = isToFixed,
-                getSelectedId = { selectedToId },
-                onSelect = { id -> selectedToId = id }
-            ),
-            margins(bottom = 12)
-        )
-
+        // Settlement details card (matches AddExpenseActivity)
         val detailsCard = card()
-        detailsCard.addView(label("Amount", 12.5f, muted, true), margins(bottom = 6))
-        amountInput = EditText(this).apply {
-            hint = "0.00"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            isSingleLine = true
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ink)
-            setHintTextColor(muted)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = rounded(fieldBg, 14, line)
-            if (suggestedAmount > 0.0) {
-                setText(formatEditableAmount(suggestedAmount))
-            }
-        }
-        detailsCard.addView(amountInput, margins(bottom = 14))
 
-        detailsCard.addView(label("Date & time", 12.5f, muted, true), margins(bottom = 6))
-        detailsCard.addView(ExpenseDateTime.buildPickerRow(this, selectedDateTime), margins(bottom = 14))
-
-        detailsCard.addView(label("Payment method", 12.5f, muted, true), margins(bottom = 8))
-        val methodWrap = createWrapLayout()
-        val methodChips = linkedMapOf<String, Pair<LinearLayout, TextView>>()
         customMethodInput = EditText(this).apply {
             hint = "Enter payment method (optional)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
@@ -597,47 +701,209 @@ class SettleUpActivity : AppCompatActivity() {
             background = rounded(fieldBg, 14, line)
             visibility = View.GONE
         }
-        fun refreshMethodChips() {
-            methodChips.forEach { (method, views) ->
-                val (chipRow, textLabel) = views
-                val selected = method == selectedPaymentMethod
-                textLabel.setTextColor(if (selected) green else ink)
-                chipRow.background = GradientDrawable().apply {
-                    setColor(if (selected) greenBg else fieldBg)
-                    cornerRadius = dp(20).toFloat()
-                    setStroke(dp(if (selected) 2 else 1), if (selected) green else line)
-                }
-            }
-            customMethodInput.visibility = if (selectedPaymentMethod == "Other") View.VISIBLE else View.GONE
+
+        val paymentIconRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(2))
         }
-        PAYMENT_METHODS.forEach { method ->
-            val chipRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(6), dp(5), dp(12), dp(5))
+        val paymentScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            addView(paymentIconRow)
+        }
+        val paymentDividerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val paymentLeftLine = View(this).apply { setBackgroundColor(line) }
+        val paymentRightLine = View(this).apply { setBackgroundColor(line) }
+        val selectedPaymentLabel = label("", 11f, accent, true).apply {
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            background = rounded(greenBg, 10, themePalette.primaryBorder)
+            visibility = View.GONE
+        }
+        val paymentBadgeViews = mutableListOf<Pair<String, FrameLayout>>()
+        val selectedStrokePx = (2f * resources.displayMetrics.density).toInt().coerceAtLeast(2)
+        val unselectedStrokePx = dp(1)
+
+        fun refreshPaymentStrip() {
+            val current = selectedPaymentMethod
+            paymentBadgeViews.forEach { (method, badge) ->
+                val isSelected = method == current
+                badge.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (isSelected) greenBg else themePalette.surface)
+                    setStroke(
+                        if (isSelected) selectedStrokePx else unselectedStrokePx,
+                        if (isSelected) accent else line
+                    )
+                }
+                badge.alpha = if (current == null || isSelected) 1f else 0.72f
+            }
+            if (!current.isNullOrBlank()) {
+                selectedPaymentLabel.text = current
+                selectedPaymentLabel.visibility = View.VISIBLE
+            } else {
+                selectedPaymentLabel.visibility = View.GONE
+            }
+            customMethodInput.visibility = if (current == "Other") View.VISIBLE else View.GONE
+        }
+
+        fun scrollToPaymentBadge(method: String?, smooth: Boolean = true) {
+            if (method == null) return
+            val badge = paymentBadgeViews.firstOrNull { it.first == method }?.second ?: return
+            val viewWidth = paymentScroll.width
+            val contentWidth = paymentIconRow.width
+            if (viewWidth <= 0 || contentWidth <= 0) return
+            val maxScroll = (contentWidth - viewWidth).coerceAtLeast(0)
+            val targetX = (badge.left + badge.width / 2 - viewWidth / 2).coerceIn(0, maxScroll)
+            if (smooth) {
+                paymentScroll.smoothScrollTo(targetX, 0)
+            } else {
+                paymentScroll.scrollTo(targetX, 0)
+            }
+        }
+
+        PAYMENT_METHODS.forEachIndexed { idx, method ->
+            val badge = FrameLayout(this).apply {
+                contentDescription = method
                 isClickable = true
                 isFocusable = true
+                addView(
+                    ImageView(this@SettleUpActivity).apply {
+                        setImageDrawable(paymentBadgeDrawable(method))
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    },
+                    FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+                )
                 setOnClickListener {
-                    selectedPaymentMethod = method
-                    refreshMethodChips()
+                    val next = if (selectedPaymentMethod == method) null else method
+                    selectedPaymentMethod = next
+                    refreshPaymentStrip()
+                    if (next != null) {
+                        paymentScroll.post { scrollToPaymentBadge(next, smooth = true) }
+                    }
                 }
             }
-            val badgeView = ImageView(this).apply {
-                setImageDrawable(paymentBadgeDrawable(method))
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            chipRow.addView(badgeView, LinearLayout.LayoutParams(dp(26), dp(26)).apply {
-                marginEnd = dp(7)
-            })
-            val textLabel = label(method, 13f, ink, true)
-            chipRow.addView(textLabel)
-            methodChips[method] = chipRow to textLabel
-            methodWrap.addView(chipRow)
+            paymentBadgeViews.add(method to badge)
+            paymentIconRow.addView(
+                badge,
+                LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                    if (idx < PAYMENT_METHODS.lastIndex) marginEnd = dp(9)
+                }
+            )
         }
-        detailsCard.addView(methodWrap)
-        detailsCard.addView(customMethodInput, margins(top = 10))
-        refreshMethodChips()
-        content.addView(detailsCard, margins(bottom = 18))
+
+        paymentDividerRow.addView(paymentLeftLine, LinearLayout.LayoutParams(0, dp(1), 1f))
+        paymentDividerRow.addView(
+            selectedPaymentLabel,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
+            }
+        )
+        paymentDividerRow.addView(paymentRightLine, LinearLayout.LayoutParams(0, dp(1), 1f))
+
+        detailsCard.addView(paymentScroll, margins(bottom = 10))
+        detailsCard.addView(paymentDividerRow, margins(bottom = 12))
+        detailsCard.addView(customMethodInput, margins(bottom = 12))
+        refreshPaymentStrip()
+        if (selectedPaymentMethod != null) {
+            paymentScroll.post { scrollToPaymentBadge(selectedPaymentMethod, smooth = false) }
+        }
+
+        // Amount + Date & time equal-width row
+        val amountDateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val amountCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        amountCol.addView(label("Amount (₹)", 12f, muted, true), margins(bottom = 4))
+        amountInput = EditText(this).apply {
+            hint = "0.00"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            isSingleLine = true
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ink)
+            setHintTextColor(muted)
+            setPadding(dp(12), 0, dp(12), 0)
+            background = rounded(fieldBg, 14, line)
+            if (suggestedAmount > 0.0) {
+                setText(formatEditableAmount(suggestedAmount))
+            }
+        }
+        amountCol.addView(amountInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        amountDateRow.addView(
+            amountCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) }
+        )
+
+        val dateCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dateCol.addView(label("Date & time", 12f, muted, true), margins(bottom = 4))
+        dateCol.addView(
+            ExpenseDateTime.buildCombinedPickerField(this, selectedDateTime, compact = true),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+        )
+        amountDateRow.addView(
+            dateCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        detailsCard.addView(amountDateRow)
+        content.addView(detailsCard, margins(bottom = 12))
+
+        val isFromFixed = !fromMemberId.isNullOrBlank()
+        val isToFixed = !toMemberId.isNullOrBlank()
+        var refreshFromTiles: () -> Unit = {}
+        var refreshToTiles: (() -> Unit)? = null
+
+        val (fromCard, fromRefresher) = buildParticipantCard(
+            title = "PAID BY",
+            subtitle = if (isFromFixed) "Fixed to the member who owes" else "Tap the member who paid",
+            options = fromOptions,
+            isFixed = isFromFixed,
+            getSelectedId = { selectedFromId },
+            onSelect = { id ->
+                val prevFrom = selectedFromId
+                selectedFromId = id
+                if (id == selectedToId && !isToFixed) {
+                    selectedToId = if (prevFrom != null && toOptions.any { it.id == prevFrom && it.id != id }) {
+                        prevFrom
+                    } else {
+                        toOptions.firstOrNull { it.id != id }?.id
+                    }
+                    refreshToTiles?.invoke()
+                }
+                refreshHeroFlow()
+            }
+        )
+        refreshFromTiles = fromRefresher
+        content.addView(fromCard, margins(bottom = 12))
+
+        val (toCard, toRefresher) = buildParticipantCard(
+            title = "RECEIVED BY",
+            subtitle = if (isToFixed) "Fixed to the member being paid" else "Tap the member who received it",
+            options = toOptions,
+            isFixed = isToFixed,
+            getSelectedId = { selectedToId },
+            onSelect = { id ->
+                val prevTo = selectedToId
+                selectedToId = id
+                if (id == selectedFromId && !isFromFixed) {
+                    selectedFromId = if (prevTo != null && fromOptions.any { it.id == prevTo && it.id != id }) {
+                        prevTo
+                    } else {
+                        fromOptions.firstOrNull { it.id != id }?.id
+                    }
+                    refreshFromTiles()
+                }
+                refreshHeroFlow()
+            }
+        )
+        refreshToTiles = toRefresher
+        content.addView(toCard, margins(bottom = 18))
 
         saveButton = Button(this).apply {
             text = "Record settlement"
@@ -646,14 +912,24 @@ class SettleUpActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
             background = rounded(green, 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(14), dp(13), dp(14), dp(13))
+            elevation = dp(2).toFloat()
             setOnClickListener { saveSettlement() }
         }
-        content.addView(saveButton, margins(bottom = 10))
+        content.addView(
+            saveButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
+                bottomMargin = dp(8)
+            }
+        )
 
         scroll.addView(content)
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            headerDivider.alpha = (scroll.scrollY / dp(16).toFloat()).coerceIn(0f, 1f)
+        }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
     }
 
     private fun buildParticipantCard(
@@ -663,21 +939,24 @@ class SettleUpActivity : AppCompatActivity() {
         isFixed: Boolean,
         getSelectedId: () -> String?,
         onSelect: (String) -> Unit
-    ): LinearLayout {
+    ): Pair<LinearLayout, () -> Unit> {
         val cardView = card()
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        head.addView(label(title, 15.5f, ink, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(
+            label(title, 10.5f, muted, true).apply { letterSpacing = 0.08f },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
         if (isFixed) {
             head.addView(TextView(this).apply {
                 text = "Fixed"
-                textSize = 11f
+                textSize = 10.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(green)
+                setTextColor(accent)
                 setPadding(dp(8), dp(2), dp(8), dp(2))
-                background = rounded(greenBg, 8)
+                background = rounded(greenBg, 8, themePalette.primaryBorder)
             })
         }
         cardView.addView(head)
@@ -685,77 +964,76 @@ class SettleUpActivity : AppCompatActivity() {
             setPadding(0, dp(3), 0, dp(10))
         })
 
-        val rowViews = mutableListOf<Triple<String, LinearLayout, TextView>>()
+        val strokePx = (1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val tileViews = mutableListOf<Triple<String, LinearLayout, TextView>>()
         fun refreshSelection() {
             val current = getSelectedId()
-            rowViews.forEach { (id, row, radio) ->
+            tileViews.forEach { (id, tile, nameText) ->
                 val selected = id == current
-                row.background = rounded(
-                    if (selected) greenBg else Color.rgb(245, 248, 246),
-                    13,
-                    if (selected) green else line
-                )
-                radio.text = if (selected) "✓" else ""
-                radio.background = rounded(
-                    if (selected) green else Color.WHITE,
-                    12,
-                    if (selected) null else Color.rgb(190, 202, 195)
-                )
+                tile.background = GradientDrawable().apply {
+                    setColor(if (selected) greenBg else fieldBg)
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(if (selected) strokePx else dp(1), if (selected) accent else line)
+                }
+                nameText.setTextColor(if (selected) accent else ink)
+                nameText.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             }
         }
 
-        options.forEachIndexed { idx, opt ->
+        val cols = 3
+        val rows = options.chunked(cols)
+        rows.forEachIndexed { rowIdx, rowItems ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(11), dp(10), dp(11), dp(10))
             }
-            val badge = TextView(this).apply {
-                text = if (opt.isFamily) "F" else opt.label.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "?" }
-                textSize = 12.5f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setTextColor(green)
-                background = rounded(Color.WHITE, 11, line)
-            }
-            row.addView(badge, LinearLayout.LayoutParams(dp(34), dp(34)))
-
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), 0, dp(8), 0)
-            }
-            col.addView(label(opt.label, 14f, ink, true))
-            if (!opt.subtitle.isNullOrBlank()) {
-                col.addView(label(opt.subtitle, 11.5f, muted, false))
-            }
-            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-            val radio = TextView(this).apply {
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-            }
-            if (!isFixed) {
-                row.addView(radio, LinearLayout.LayoutParams(dp(22), dp(22)))
-                row.isClickable = true
-                row.isFocusable = true
-                row.setOnClickListener {
-                    onSelect(opt.id)
-                    refreshSelection()
+            for (colIdx in 0 until cols) {
+                val opt = rowItems.getOrNull(colIdx)
+                val lp = LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                    if (colIdx > 0) marginStart = dp(3)
+                    if (colIdx < cols - 1) marginEnd = dp(3)
                 }
-            } else {
-                radio.visibility = View.GONE
+                if (opt == null) {
+                    row.addView(View(this), lp)
+                    continue
+                }
+                val nameText = label(opt.label, 12.5f, ink, true).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(6), dp(6), dp(6))
+                    addView(nameText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    if (!opt.subtitle.isNullOrBlank()) {
+                        addView(
+                            label(opt.subtitle.removePrefix("Member of "), 10f, muted, false).apply {
+                                gravity = Gravity.CENTER
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                                setPadding(0, dp(1), 0, 0)
+                            },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        )
+                    }
+                    if (!isFixed) {
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            onSelect(opt.id)
+                            refreshSelection()
+                        }
+                    }
+                }
+                tileViews += Triple(opt.id, tile, nameText)
+                row.addView(tile, lp)
             }
-            rowViews += Triple(opt.id, row, radio)
-            cardView.addView(row, margins(bottom = if (idx == options.lastIndex) 0 else 6))
+            cardView.addView(row, margins(bottom = if (rowIdx < rows.lastIndex) 6 else 0))
         }
-        if (!isFixed) {
-            refreshSelection()
-        } else {
-            rowViews.firstOrNull()?.second?.background = rounded(greenBg, 13, Color.rgb(203, 224, 211))
-        }
-        return cardView
+        refreshSelection()
+        return cardView to ::refreshSelection
     }
 
     private fun saveSettlement() {
@@ -803,6 +1081,7 @@ class SettleUpActivity : AppCompatActivity() {
             expenseType = EXPENSE_TYPE_SPLIT,
             splitShares = listOf(SplitShare(toId, amount)),
             splitPayers = listOf(SplitShare(fromId, amount)),
+            paymentMethod = chosenMethod.ifBlank { null },
             isSettlement = true
         ) { result ->
             if (isFinishing || isDestroyed) return@addExpense
@@ -821,68 +1100,65 @@ class SettleUpActivity : AppCompatActivity() {
         if (value % 1.0 == 0.0) String.format(Locale.US, "%.0f", value)
         else String.format(Locale.US, "%.2f", value)
 
-    private fun createWrapLayout(): ViewGroup {
-        val hGap = dp(8)
-        val vGap = dp(8)
-        return object : ViewGroup(this) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val maxWidth = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
-                var lineW = 0
-                var lineH = 0
-                var totalH = paddingTop + paddingBottom
-                var maxW = 0
-                for (i in 0 until childCount) {
-                    val child = getChildAt(i)
-                    measureChild(child, widthMeasureSpec, heightMeasureSpec)
-                    val cw = child.measuredWidth
-                    val ch = child.measuredHeight
-                    if (lineW > 0 && maxWidth > 0 && lineW + hGap + cw > maxWidth) {
-                        maxW = maxOf(maxW, lineW)
-                        totalH += lineH + vGap
-                        lineW = cw
-                        lineH = ch
-                    } else {
-                        if (lineW > 0) lineW += hGap
-                        lineW += cw
-                        lineH = maxOf(lineH, ch)
-                    }
-                }
-                if (childCount > 0) {
-                    maxW = maxOf(maxW, lineW)
-                    totalH += lineH
-                }
-                setMeasuredDimension(
-                    resolveSize(maxW + paddingLeft + paddingRight, widthMeasureSpec),
-                    resolveSize(totalH, heightMeasureSpec)
-                )
-            }
-
-            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-                val maxWidth = r - l - paddingLeft - paddingRight
-                var x = paddingLeft
-                var y = paddingTop
-                var lineH = 0
-                for (i in 0 until childCount) {
-                    val child = getChildAt(i)
-                    val cw = child.measuredWidth
-                    val ch = child.measuredHeight
-                    if (x > paddingLeft && maxWidth > 0 && x - paddingLeft + cw > maxWidth) {
-                        x = paddingLeft
-                        y += lineH + vGap
-                        lineH = 0
-                    }
-                    child.layout(x, y, x + cw, y + ch)
-                    x += cw + hGap
-                    lineH = maxOf(lineH, ch)
-                }
-            }
+    private class HeroCardDrawable(
+        private val startColor: Int,
+        private val endColor: Int,
+        private val cornerRadiusPx: Float
+    ) : Drawable() {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(18, 255, 255, 255)
         }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = Color.argb(22, 255, 255, 255)
+        }
+        private val clipPath = android.graphics.Path()
+        private val rect = RectF()
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.isEmpty) return
+            rect.set(b)
+            bgPaint.shader = LinearGradient(
+                rect.left, rect.top, rect.right, rect.bottom,
+                startColor, endColor, Shader.TileMode.CLAMP
+            )
+            clipPath.reset()
+            clipPath.addRoundRect(rect, cornerRadiusPx, cornerRadiusPx, android.graphics.Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+            canvas.drawRect(rect, bgPaint)
+            val w = rect.width()
+            val h = rect.height()
+            canvas.drawCircle(rect.right - w * 0.08f, rect.top + h * 0.12f, h * 0.62f, glowPaint)
+            canvas.drawCircle(rect.left + w * 0.06f, rect.bottom + h * 0.22f, h * 0.52f, glowPaint)
+            canvas.drawCircle(rect.right - w * 0.08f, rect.top + h * 0.12f, h * 0.78f, ringPaint)
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) {
+            bgPaint.alpha = alpha
+            glowPaint.alpha = alpha
+            ringPaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            bgPaint.colorFilter = colorFilter
+            glowPaint.colorFilter = colorFilter
+            ringPaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(15), dp(16), dp(15))
-        background = rounded(Color.WHITE, 18, line)
+        background = rounded(themePalette.surface, 18, line)
     }
 
     private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {

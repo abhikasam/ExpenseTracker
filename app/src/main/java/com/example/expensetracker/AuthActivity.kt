@@ -25,7 +25,6 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import androidx.credentials.CredentialManager
 import androidx.credentials.CredentialManagerCallback
 import androidx.credentials.CustomCredential
@@ -89,22 +88,21 @@ class AuthActivity : AppCompatActivity() {
         }
     }
 
-    private val ink = Color.rgb(32, 47, 43)
-    private val muted = Color.rgb(111, 126, 120)
-    private val green = Color.rgb(40, 92, 73)
-    private val canvas = Color.rgb(246, 248, 246)
-    private val line = Color.rgb(229, 235, 231)
+    private lateinit var themePalette: AppThemePalette
+    private val ink get() = themePalette.ink
+    private val muted get() = themePalette.muted
+    private val green get() = themePalette.primary
+    private val canvas get() = themePalette.canvas
+    private val line get() = themePalette.line
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        themePalette = AppTheme.load(this)
         auth = FirebaseAuth.getInstance()
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             auth.useEmulator("10.0.2.2", 9099)
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
+        AppTheme.applySystemBars(this, themePalette)
 
         val currentUser = auth.currentUser
         if (currentUser == null) {
@@ -182,7 +180,7 @@ class AuthActivity : AppCompatActivity() {
             textSize = 15f
             setTextColor(ink)
             typeface = Typeface.DEFAULT_BOLD
-            background = rounded(Color.WHITE, 14, line)
+            background = rounded(themePalette.surface, 14, line)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener { beginAddGoogleAccount() }
         }
@@ -206,7 +204,7 @@ class AuthActivity : AppCompatActivity() {
         val otpCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = rounded(Color.WHITE, 18, line)
+            background = rounded(themePalette.surface, 18, line)
         }
         val activeOtpEmail = pendingOtpEmail
         if (activeOtpEmail.isNullOrBlank()) {
@@ -223,7 +221,7 @@ class AuthActivity : AppCompatActivity() {
                 setTextColor(ink)
                 setHintTextColor(muted)
                 setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = rounded(Color.rgb(247, 249, 247), 12, line)
+                background = rounded(themePalette.canvas, 12, line)
             }
             otpInputView = null
             resendLinkView = null
@@ -258,7 +256,7 @@ class AuthActivity : AppCompatActivity() {
                 setTextColor(ink)
                 setHintTextColor(Color.rgb(180, 190, 185))
                 setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = rounded(Color.rgb(247, 249, 247), 12, line)
+                background = rounded(themePalette.canvas, 12, line)
             }
             otpCard.addView(otpInputView, margins(bottom = 12))
             otpActionBtn = Button(this).apply {

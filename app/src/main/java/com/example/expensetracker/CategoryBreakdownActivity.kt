@@ -22,7 +22,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.auth.FirebaseAuth
 import java.util.Locale
@@ -33,6 +32,8 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         const val EXTRA_GROUP_NAME = "expense_group_name"
         const val EXTRA_FILTER_MEMBER_ID = "expense_filter_member_id"
         const val EXTRA_FILTER_MEMBER_NAME = "expense_filter_member_name"
+        const val EXTRA_FAMILY_KEY = "expense_family_key"
+        const val EXTRA_FAMILY_NAME = "expense_family_name"
     }
 
     private data class PieSlice(
@@ -45,8 +46,11 @@ class CategoryBreakdownActivity : AppCompatActivity() {
     private var groupName: String = ""
     private var filterMemberId: String? = null
     private var filterMemberName: String? = null
+    private var filterFamilyKey: String? = null
+    private var filterFamilyName: String? = null
     private var currentGroup: ExpenseGroup? = null
     private var allMembers: List<GroupMember> = emptyList()
+    private var allFamilies: List<GroupFamily> = emptyList()
     private var allExpenses: List<Expense> = emptyList()
     private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
 
@@ -56,14 +60,15 @@ class CategoryBreakdownActivity : AppCompatActivity() {
     private lateinit var chartsContainer: LinearLayout
     private var screenCreated = false
 
-    private val ink = Color.rgb(32, 47, 43)
-    private val muted = Color.rgb(111, 126, 120)
-    private val green = Color.rgb(40, 92, 73)
-    private val canvasColor = Color.rgb(246, 248, 246)
-    private val line = Color.rgb(229, 235, 231)
+    private lateinit var themePalette: AppThemePalette
+    private val ink get() = themePalette.ink
+    private val muted get() = themePalette.muted
+    private val accent get() = themePalette.primaryText
+    private val canvasColor get() = themePalette.canvas
+    private val line get() = themePalette.line
 
-    private val slicePalette = listOf(
-        Color.rgb(40, 92, 73),
+    private val slicePalette get() = listOf(
+        themePalette.primary,
         Color.rgb(73, 128, 164),
         Color.rgb(204, 126, 73),
         Color.rgb(144, 105, 164),
@@ -72,8 +77,8 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         Color.rgb(86, 134, 130)
     )
 
-    private val memberPalette = listOf(
-        Color.rgb(40, 92, 73),
+    private val memberPalette get() = listOf(
+        themePalette.primary,
         Color.rgb(194, 120, 56),
         Color.rgb(55, 114, 156),
         Color.rgb(142, 92, 156),
@@ -84,20 +89,20 @@ class CategoryBreakdownActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!requireVerifiedSession()) return
+        themePalette = AppTheme.load(this)
         repository = FirestoreExpenseRepository(this)
         groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
         groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
         filterMemberId = intent.getStringExtra(EXTRA_FILTER_MEMBER_ID)?.takeIf { it.isNotBlank() }
         filterMemberName = intent.getStringExtra(EXTRA_FILTER_MEMBER_NAME)?.takeIf { it.isNotBlank() }
+        filterFamilyKey = intent.getStringExtra(EXTRA_FAMILY_KEY)?.takeIf { it.isNotBlank() }
+        filterFamilyName = intent.getStringExtra(EXTRA_FAMILY_NAME)?.takeIf { it.isNotBlank() }
         activeFilter = ExpenseDateFilter.fromIntent(intent)
         if (groupId.isBlank()) {
             finish()
             return
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
+        AppTheme.applySystemBars(this, themePalette)
         showLoadingScreen()
         loadDetails()
     }
@@ -105,6 +110,7 @@ class CategoryBreakdownActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!requireVerifiedSession()) return
+        if (::themePalette.isInitialized && AppTheme.syncOrRecreate(this, themePalette.signature)) return
         if (screenCreated) loadDetails()
     }
 
@@ -142,6 +148,7 @@ class CategoryBreakdownActivity : AppCompatActivity() {
                 currentGroup = details.group
                 groupName = details.group.name
                 allMembers = details.members
+                allFamilies = details.families
                 allExpenses = details.expenses
                 if (!screenCreated) {
                     createScreen()
@@ -166,19 +173,40 @@ class CategoryBreakdownActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvasColor)
         }
-        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val pinnedHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvasColor)
+        }
+        val headerInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        val headerDivider = View(this).apply {
+            setBackgroundColor(line)
+            alpha = 0f
+        }
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(36), dp(22), dp(32))
+            setPadding(dp(20), dp(8), dp(20), dp(32))
         }
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, windowInsets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            headerInner.setPadding(
+                dp(20) + insets.left,
+                dp(16) + insets.top,
+                dp(20) + insets.right,
+                dp(12)
+            )
             content.setPadding(
-                dp(22) + insets.left,
-                dp(18) + insets.top,
-                dp(22) + insets.right,
+                dp(20) + insets.left,
+                dp(8),
+                dp(20) + insets.right,
                 dp(32) + insets.bottom
             )
             windowInsets
@@ -188,39 +216,45 @@ class CategoryBreakdownActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(TextView(this).apply {
-            text = "‹"
-            textSize = 30f
-            setTextColor(green)
-            gravity = Gravity.CENTER
-            background = rounded(Color.rgb(231, 240, 234), 16)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            contentDescription = "Back to group"
-            setOnClickListener { finish() }
-        })
+        topRow.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M15,6L9,12L15,18", ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(themePalette.surface, 20, line)
+                contentDescription = "Back to group"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { finish() }
+            },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
         val titleStack = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val screenTitle = when {
+            !filterFamilyName.isNullOrBlank() -> "${filterFamilyName} charts"
             filterMemberId == null -> "Spending charts"
             filterMemberName.equals("You", ignoreCase = true) -> "Your charts"
             !filterMemberName.isNullOrBlank() -> "${filterMemberName}'s charts"
             else -> "Member charts"
         }
-        titleStack.addView(label(screenTitle, 22f, ink, true).apply {
+        titleStack.addView(label(screenTitle, 20f, ink, true).apply {
+            letterSpacing = -0.02f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        subtitleText = label(groupName, 13f, muted, false).apply {
+        subtitleText = label(groupName, 12f, muted, false).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(1), 0, 0)
         }
         titleStack.addView(subtitleText)
         topRow.addView(
             titleStack,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(14)
+                marginStart = dp(12)
             }
         )
-        content.addView(topRow, margins(bottom = 18))
+        headerInner.addView(topRow)
 
         val filterContainer = FrameLayout(this)
         filterBar = ExpenseDateFilter.FilterBarController(filterContainer, this) { picked ->
@@ -229,21 +263,48 @@ class CategoryBreakdownActivity : AppCompatActivity() {
             renderCharts()
         }
         filterBar.render(activeFilter)
-        content.addView(filterContainer, margins(bottom = 18))
+        headerInner.addView(filterContainer, margins(top = 12))
+
+        pinnedHeader.addView(headerInner)
+        pinnedHeader.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        root.addView(pinnedHeader)
 
         chartsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(chartsContainer)
 
         scroll.addView(content)
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            val targetAlpha = (scroll.scrollY / dp(16).toFloat()).coerceIn(0f, 1f)
+            headerDivider.alpha = targetAlpha
+        }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    private fun scopedNonSettlementExpenses(): List<Expense> {
+        val nonSettlement = allExpenses.filter { !it.isSettlement }
+        if (!filterFamilyKey.isNullOrBlank()) {
+            val buckets = MultiFamilyHelper.buildFamilyBuckets(allFamilies, allMembers, includeEmptyFamilies = true)
+            val bucket = buckets.firstOrNull { it.key == filterFamilyKey }
+            if (bucket != null) {
+                val famTargetId = bucket.family?.let { MultiFamilyHelper.familyTargetId(it.id) }
+                val famMemberIds = bucket.members.map { it.id }.toSet()
+                val famTargetIds = if (famTargetId != null) famMemberIds + famTargetId else famMemberIds
+                return nonSettlement.filter { exp ->
+                    exp.paidByMemberId in famTargetIds ||
+                        exp.resolvedPayers.any { it.memberId in famTargetIds } ||
+                        exp.splitShares.any { it.memberId in famTargetIds }
+                }
+            }
+        }
+        return filterMemberId?.let { id ->
+            nonSettlement.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
+        } ?: nonSettlement
     }
 
     private fun updatePeriodTabs() {
-        val nonSettlement = allExpenses.filter { !it.isSettlement }
-        val memberFiltered = filterMemberId?.let { id ->
-            nonSettlement.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
-        } ?: nonSettlement
+        val memberFiltered = scopedNonSettlementExpenses()
         filterBar.render(activeFilter, memberFiltered)
         subtitleText.text = listOfNotNull(groupName.ifBlank { null }, activeFilter.displayLabel())
             .joinToString(" · ")
@@ -251,11 +312,9 @@ class CategoryBreakdownActivity : AppCompatActivity() {
 
     private fun renderCharts() {
         chartsContainer.removeAllViews()
-        val nonSettlement = allExpenses.filter { !it.isSettlement }
-        val memberFiltered = filterMemberId?.let { id ->
-            nonSettlement.filter { exp -> exp.resolvedPayers.any { it.memberId == id } }
-        } ?: nonSettlement
+        val memberFiltered = scopedNonSettlementExpenses()
         if (activeFilter.mode != ExpenseDateFilter.Mode.ALL_TIME &&
+            activeFilter.mode != ExpenseDateFilter.Mode.THIS_MONTH &&
             activeFilter.mode != ExpenseDateFilter.Mode.CUSTOM_RANGE &&
             ExpenseDateFilter.filterExpenses(memberFiltered, activeFilter).isEmpty()
         ) {
@@ -267,9 +326,11 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         val scoped = ExpenseDateFilter.filterExpenses(memberFiltered, activeFilter)
 
         if (scoped.isEmpty()) {
-            val who = filterMemberName?.let {
-                if (it.equals("You", ignoreCase = true)) "for you " else "for $it "
-            }.orEmpty()
+            val who = when {
+                !filterFamilyName.isNullOrBlank() -> "for $filterFamilyName "
+                filterMemberName != null -> if (filterMemberName.equals("You", ignoreCase = true)) "for you " else "for $filterMemberName "
+                else -> ""
+            }
             val empty = card().apply {
                 gravity = Gravity.CENTER
                 addView(label("No spending yet", 16f, ink, true))
@@ -302,6 +363,7 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         }
         val isSinglePersonView = filterMemberId != null
         val isPersonal = currentGroup?.isPersonal == true || isSinglePersonView
+        val isLedgerGroup = !isPersonal && currentGroup?.isMultiFamily == true
         val memberNames = allMembers.associate { member ->
             member.id to ExpenseRowUi.displayMemberName(currentGroup, member)
         }
@@ -313,6 +375,33 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         }
         val memberOrder = memberTotals.entries.sortedByDescending { it.value }
         val memberColors = memberOrder.mapIndexed { index, entry ->
+            entry.key to memberPalette[index % memberPalette.size]
+        }.toMap()
+
+        // Sub-group / family aggregation for ledger groups
+        val familyBuckets = if (isLedgerGroup) {
+            MultiFamilyHelper.buildFamilyBuckets(allFamilies, allMembers, includeEmptyFamilies = true)
+        } else {
+            emptyList()
+        }
+        val targetIdToGroupKey = buildMap {
+            familyBuckets.forEach { bucket ->
+                bucket.family?.let { put(MultiFamilyHelper.familyTargetId(it.id), bucket.key) }
+                bucket.members.forEach { m -> put(m.id, bucket.key) }
+            }
+        }
+        val groupNameByKey = familyBuckets.associate { it.key to it.name }
+        val groupTotals = mutableMapOf<String, Double>()
+        if (isLedgerGroup) {
+            scoped.forEach { exp ->
+                exp.resolvedPayers.forEach { payer ->
+                    val gKey = targetIdToGroupKey[payer.memberId] ?: "unassigned_${payer.memberId}"
+                    groupTotals[gKey] = (groupTotals[gKey] ?: 0.0) + payer.amount
+                }
+            }
+        }
+        val groupOrder = groupTotals.entries.sortedByDescending { it.value }
+        val groupColors = groupOrder.mapIndexed { index, entry ->
             entry.key to memberPalette[index % memberPalette.size]
         }.toMap()
 
@@ -346,12 +435,32 @@ class CategoryBreakdownActivity : AppCompatActivity() {
             margins(bottom = 14)
         )
 
-        if (!isPersonal && allMembers.size > 1 && memberOrder.isNotEmpty()) {
+        if (isLedgerGroup && groupOrder.isNotEmpty()) {
+            val groupSlices = groupOrder.map { (gKey, paidTotal) ->
+                PieSlice(
+                    label = groupNameByKey[gKey] ?: memberNames[gKey.removePrefix("unassigned_")] ?: "Other",
+                    value = paidTotal,
+                    color = groupColors[gKey] ?: accent
+                )
+            }
+            chartsContainer.addView(
+                buildChartCard(
+                    title = "Contributions by group",
+                    subtitle = "${groupOrder.size} ${if (groupOrder.size == 1) "sub-group" else "sub-groups"}",
+                    total = totalSpend,
+                    centerCaption = "Paid total",
+                    slices = groupSlices,
+                    categoryForIcons = null,
+                    trailingMeta = "100%"
+                ),
+                margins(bottom = 14)
+            )
+        } else if (!isPersonal && allMembers.size > 1 && memberOrder.isNotEmpty()) {
             val personSlices = memberOrder.map { (memberId, paidTotal) ->
                 PieSlice(
                     label = memberNames[memberId] ?: "Unknown",
                     value = paidTotal,
-                    color = memberColors[memberId] ?: green
+                    color = memberColors[memberId] ?: accent
                 )
             }
             chartsContainer.addView(
@@ -388,24 +497,43 @@ class CategoryBreakdownActivity : AppCompatActivity() {
                     color = color
                 )
             }
-            val personShares = if (!isPersonal && allMembers.size > 1) {
-                val catPayers = mutableMapOf<String, Double>()
-                items.forEach { exp ->
-                    exp.resolvedPayers.forEach { payer ->
-                        catPayers[payer.memberId] = (catPayers[payer.memberId] ?: 0.0) + payer.amount
+            val contributionShares = when {
+                isLedgerGroup -> {
+                    val catGroups = mutableMapOf<String, Double>()
+                    items.forEach { exp ->
+                        exp.resolvedPayers.forEach { payer ->
+                            val gKey = targetIdToGroupKey[payer.memberId] ?: "unassigned_${payer.memberId}"
+                            catGroups[gKey] = (catGroups[gKey] ?: 0.0) + payer.amount
+                        }
                     }
+                    catGroups.entries
+                        .sortedByDescending { it.value }
+                        .map { (gKey, paid) ->
+                            PieSlice(
+                                label = groupNameByKey[gKey] ?: memberNames[gKey.removePrefix("unassigned_")] ?: "Other",
+                                value = paid,
+                                color = groupColors[gKey] ?: accent
+                            )
+                        }
                 }
-                catPayers.entries
-                    .sortedByDescending { it.value }
-                    .map { (memberId, paid) ->
-                        PieSlice(
-                            label = memberNames[memberId] ?: "Unknown",
-                            value = paid,
-                            color = memberColors[memberId] ?: green
-                        )
+                !isPersonal && allMembers.size > 1 -> {
+                    val catPayers = mutableMapOf<String, Double>()
+                    items.forEach { exp ->
+                        exp.resolvedPayers.forEach { payer ->
+                            catPayers[payer.memberId] = (catPayers[payer.memberId] ?: 0.0) + payer.amount
+                        }
                     }
-            } else {
-                emptyList()
+                    catPayers.entries
+                        .sortedByDescending { it.value }
+                        .map { (memberId, paid) ->
+                            PieSlice(
+                                label = memberNames[memberId] ?: "Unknown",
+                                value = paid,
+                                color = memberColors[memberId] ?: accent
+                            )
+                        }
+                }
+                else -> emptyList()
             }
             chartsContainer.addView(
                 buildChartCard(
@@ -417,7 +545,8 @@ class CategoryBreakdownActivity : AppCompatActivity() {
                     categoryForIcons = category,
                     trailingMeta = "${formatPercent(shareOfTotal)}% of total",
                     headerDotColor = ExpenseRowUi.categoryColor(category),
-                    personContributions = personShares
+                    personContributions = contributionShares,
+                    contributionsLabel = if (isLedgerGroup) "Paid by group" else "Paid by"
                 ),
                 margins(bottom = 14)
             )
@@ -433,7 +562,8 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         categoryForIcons: String?,
         trailingMeta: String,
         headerDotColor: Int? = null,
-        personContributions: List<PieSlice> = emptyList()
+        personContributions: List<PieSlice> = emptyList(),
+        contributionsLabel: String = "Paid by"
     ): LinearLayout {
         val cardView = card()
         val header = LinearLayout(this).apply {
@@ -490,7 +620,8 @@ class CategoryBreakdownActivity : AppCompatActivity() {
             if (subIconItem != null) {
                 legendRow.addView(
                     ImageView(this).apply {
-                        setImageDrawable(ExpenseSubcategories.iconDrawable(subIconItem.pathData, slice.color))
+                        val iconFg = if (themePalette.isDark) brightenForDark(slice.color) else slice.color
+                        setImageDrawable(ExpenseSubcategories.iconDrawable(subIconItem.pathData, iconFg))
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         setPadding(dp(4), dp(4), dp(4), dp(4))
                         background = rounded(tintColor(slice.color), 7)
@@ -540,13 +671,13 @@ class CategoryBreakdownActivity : AppCompatActivity() {
                 }
             )
             cardView.addView(
-                label("Paid by", 11f, muted, true),
+                label(contributionsLabel, 11f, muted, true),
                 margins(bottom = 7)
             )
             val stackedBar = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 clipToOutline = true
-                background = rounded(Color.rgb(236, 241, 238), 6)
+                background = rounded(themePalette.surfaceMuted, 6)
             }
             personContributions.forEachIndexed { index, person ->
                 val weight = (person.value / total).toFloat().coerceAtLeast(0.01f)
@@ -608,7 +739,7 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         }
         private val gapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = Color.WHITE
+            color = themePalette.surface
         }
         private val topTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink
@@ -652,16 +783,31 @@ class CategoryBreakdownActivity : AppCompatActivity() {
         }
     }
 
-    private fun tintColor(color: Int): Int = Color.rgb(
-        (Color.red(color) * 0.13 + 255 * 0.87).toInt(),
-        (Color.green(color) * 0.13 + 255 * 0.87).toInt(),
-        (Color.blue(color) * 0.13 + 255 * 0.87).toInt()
+    private fun tintColor(color: Int): Int = if (themePalette.isDark) {
+        val base = themePalette.surface
+        Color.rgb(
+            (Color.red(color) * 0.24 + Color.red(base) * 0.76).toInt(),
+            (Color.green(color) * 0.24 + Color.green(base) * 0.76).toInt(),
+            (Color.blue(color) * 0.24 + Color.blue(base) * 0.76).toInt()
+        )
+    } else {
+        Color.rgb(
+            (Color.red(color) * 0.13 + 255 * 0.87).toInt(),
+            (Color.green(color) * 0.13 + 255 * 0.87).toInt(),
+            (Color.blue(color) * 0.13 + 255 * 0.87).toInt()
+        )
+    }
+
+    private fun brightenForDark(color: Int): Int = Color.rgb(
+        (Color.red(color) * 0.68 + 255 * 0.32).toInt(),
+        (Color.green(color) * 0.68 + 255 * 0.32).toInt(),
+        (Color.blue(color) * 0.68 + 255 * 0.32).toInt()
     )
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(17), dp(17), dp(17), dp(17))
-        background = rounded(Color.WHITE, 20, line)
+        background = rounded(themePalette.surface, 20, line)
     }
 
     private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {

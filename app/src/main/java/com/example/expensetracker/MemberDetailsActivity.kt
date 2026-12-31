@@ -20,7 +20,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.WindowCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.auth.FirebaseAuth
 import java.util.Locale
 
@@ -48,16 +49,19 @@ class MemberDetailsActivity : AppCompatActivity() {
     private lateinit var transactionsList: LinearLayout
     private var screenCreated = false
 
-    private val ink = Color.rgb(32, 47, 43)
-    private val muted = Color.rgb(111, 126, 120)
-    private val green = Color.rgb(40, 92, 73)
-    private val red = Color.rgb(176, 49, 57)
-    private val canvas = Color.rgb(246, 248, 246)
-    private val line = Color.rgb(229, 235, 231)
+    private lateinit var themePalette: AppThemePalette
+    private val ink get() = themePalette.ink
+    private val muted get() = themePalette.muted
+    private val green get() = themePalette.primary
+    private val accent get() = themePalette.primaryText
+    private val red get() = themePalette.dangerText
+    private val canvas get() = themePalette.canvas
+    private val line get() = themePalette.line
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!requireVerifiedSession()) return
+        themePalette = AppTheme.load(this)
         repository = FirestoreExpenseRepository(this)
         groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
         groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
@@ -66,10 +70,7 @@ class MemberDetailsActivity : AppCompatActivity() {
             finish()
             return
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
+        AppTheme.applySystemBars(this, themePalette)
         showLoadingScreen()
         loadDetails()
     }
@@ -77,6 +78,7 @@ class MemberDetailsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!requireVerifiedSession()) return
+        if (::themePalette.isInitialized && AppTheme.syncOrRecreate(this, themePalette.signature)) return
         if (screenCreated) {
             loadDetails()
         }
@@ -104,44 +106,82 @@ class MemberDetailsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
         }
-        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val pinnedHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvas)
+        }
+        val headerInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        val headerDivider = View(this).apply {
+            setBackgroundColor(line)
+            alpha = 0f
+        }
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(36), dp(22), dp(30))
+            setPadding(dp(20), dp(8), dp(20), dp(30))
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            headerInner.setPadding(
+                dp(20) + insets.left,
+                dp(16) + insets.top,
+                dp(20) + insets.right,
+                dp(12)
+            )
+            content.setPadding(
+                dp(20) + insets.left,
+                dp(8),
+                dp(20) + insets.right,
+                dp(30) + insets.bottom
+            )
+            windowInsets
         }
 
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(TextView(this).apply {
-            text = "‹"
-            textSize = 30f
-            setTextColor(green)
-            gravity = Gravity.CENTER
-            background = rounded(Color.rgb(231, 240, 234), 16)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            contentDescription = "Back to group"
-            setOnClickListener { finish() }
-        })
+        topRow.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M15,6L9,12L15,18", ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(themePalette.surface, 20, line)
+                contentDescription = "Back to group"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { finish() }
+            },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
 
         val titleStack = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        titleText = label("", 22f, ink, true).apply {
+        titleText = label("", 20f, ink, true).apply {
+            letterSpacing = -0.02f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        subtitleText = label(groupName, 13f, muted, false).apply {
+        subtitleText = label(groupName, 12f, muted, false).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(1), 0, 0)
         }
         titleStack.addView(titleText)
         titleStack.addView(subtitleText)
         topRow.addView(
             titleStack,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(14)
+                marginStart = dp(12)
                 marginEnd = dp(8)
             }
         )
@@ -150,12 +190,12 @@ class MemberDetailsActivity : AppCompatActivity() {
             setImageDrawable(
                 ExpenseSubcategories.iconDrawable(
                     "M11,3.05V11H18.95A8,8 0 1,1 11,3.05ZM13,3.05A8,8 0 0,1 18.95,9H13Z",
-                    green
+                    accent
                 )
             )
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = rounded(Color.rgb(231, 240, 234), 13)
+            background = rounded(themePalette.surface, 20, line)
             contentDescription = "View member spending charts"
             isClickable = true
             isFocusable = true
@@ -174,7 +214,7 @@ class MemberDetailsActivity : AppCompatActivity() {
         }
         topRow.addView(
             chartIconButton,
-            LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply {
                 marginEnd = dp(8)
             }
         )
@@ -182,27 +222,30 @@ class MemberDetailsActivity : AppCompatActivity() {
         deleteIconButton = iconButton(
             pathData = "M4,7H20M9,7V4H15V7M6,7L7,20A1.5,1.5 0 0,0 8.5,21.5H15.5A1.5,1.5 0 0,0 17,20L18,7M10,11V17M14,11V17",
             tintColor = red,
-            bgColor = Color.WHITE,
-            strokeColor = Color.rgb(239, 205, 207),
+            bgColor = themePalette.dangerBg,
+            strokeColor = themePalette.dangerBorder,
             description = "Delete person"
         ) {
             currentMember?.let { confirmDeleteMember(it) }
         }
-        topRow.addView(deleteIconButton, LinearLayout.LayoutParams(dp(42), dp(42)))
+        topRow.addView(deleteIconButton, LinearLayout.LayoutParams(dp(40), dp(40)))
 
-        content.addView(topRow, margins(bottom = 22))
+        headerInner.addView(topRow)
+        pinnedHeader.addView(headerInner)
+        pinnedHeader.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        root.addView(pinnedHeader)
 
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(20), dp(22), dp(20))
             background = rounded(green, 24)
         }
-        hero.addView(label("TOTAL PAID", 12f, Color.rgb(200, 220, 207), true))
+        hero.addView(label("TOTAL PAID", 12f, themePalette.primaryOnDarkMuted, true))
         summaryTotalText = label("₹0.00", 34f, Color.WHITE, true).apply {
             setPadding(0, dp(10), 0, dp(4))
         }
         hero.addView(summaryTotalText)
-        summaryMetaText = label("", 13f, Color.rgb(210, 228, 215), false)
+        summaryMetaText = label("", 13f, themePalette.primaryOnDarkMuted, false)
         hero.addView(summaryMetaText)
         content.addView(hero, margins(bottom = 22))
 
@@ -223,8 +266,12 @@ class MemberDetailsActivity : AppCompatActivity() {
         content.addView(transactionsList)
 
         scroll.addView(content)
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            headerDivider.alpha = (scroll.scrollY / dp(16).toFloat()).coerceIn(0f, 1f)
+        }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
     }
 
     private fun loadDetails() {
@@ -311,7 +358,7 @@ class MemberDetailsActivity : AppCompatActivity() {
         }
 
         summaryTotalText.text = "₹${formatAmount(member.contribution)}"
-        val txLabel = if (memberTransactions.size == 1) "1 transaction" else "${memberTransactions.size} transactions"
+        val txLabel = if (memberTransactions.size == 1) "1 expense" else "${memberTransactions.size} expenses"
         val groupLabel = if (splitOrSharedCount == 1) "1 shared/split" else "$splitOrSharedCount shared/split"
         summaryMetaText.text = "$txLabel · $groupLabel"
 
@@ -321,9 +368,9 @@ class MemberDetailsActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(dp(17), dp(22), dp(17), dp(22))
-                background = rounded(Color.WHITE, 20, line)
+                background = rounded(themePalette.surface, 20, line)
                 addView(label("No splits or expenses yet", 16f, ink, true))
-                addView(label("Transactions $shownName contributes to will appear here.", 13f, muted, false).apply {
+                addView(label("Expenses $shownName contributes to will appear here.", 13f, muted, false).apply {
                     gravity = Gravity.CENTER
                     setPadding(0, dp(5), 0, 0)
                 })
@@ -366,7 +413,7 @@ class MemberDetailsActivity : AppCompatActivity() {
             setTextColor(ink)
             setHintTextColor(muted)
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = rounded(Color.rgb(247, 249, 247), 14, line)
+            background = rounded(themePalette.canvas, 14, line)
             initialValue?.let { setText(it) }
         }
         val nameInput = field("Name", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS, member.name)
@@ -466,7 +513,7 @@ class MemberDetailsActivity : AppCompatActivity() {
             return "The group owner can't be deleted."
         }
         if (isMemberInAnyTransaction(member.id, expenses) || kotlin.math.abs(member.contribution) > 0.009) {
-            return "Can't delete ${member.name}: they are part of a transaction or split."
+            return "Can't delete ${member.name}: they are part of an expense or split."
         }
         val net = computeSplitNetForMember(member.id, expenses)
         if (net < -0.009) return "Can't delete ${member.name}: they still owe money."
@@ -486,7 +533,7 @@ class MemberDetailsActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this)
             .setTitle("Delete ${member.name}?")
-            .setMessage("Delete ${member.name} from this group? They have no transactions, no splits, and no pending balances.")
+            .setMessage("Delete ${member.name} from this group? They have no expenses, no splits, and no pending balances.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
                 repository.deleteMemberPermanently(groupId, member) { result ->

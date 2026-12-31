@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="forest_green">#285C49</color>
-    <color name="forest_green_dark">#20472F</color>
+    <color name="forest_green">#1E4D3B</color>
+    <color name="forest_green_dark">#163A2C</color>
     <color name="sage">#91B59A</color>
     <color name="sage_dark">#56745E</color>
-    <color name="app_canvas">#F6F8F6</color>
-    <color name="ink">#202F2B</color>
+    <color name="app_canvas">#F4F7F5</color>
+    <color name="ink">#182622</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

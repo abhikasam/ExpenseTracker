@@ -18,7 +18,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.auth.FirebaseAuth
 import java.text.SimpleDateFormat
@@ -66,14 +65,16 @@ class GroupActivityLogActivity : AppCompatActivity() {
     private lateinit var listContainer: LinearLayout
     private lateinit var summaryCountText: TextView
 
-    private val ink = Color.rgb(32, 47, 43)
-    private val muted = Color.rgb(111, 126, 120)
-    private val green = Color.rgb(40, 92, 73)
-    private val greenBg = Color.rgb(231, 240, 234)
-    private val amberText = Color.rgb(156, 98, 22)
-    private val amberBg = Color.rgb(252, 243, 224)
-    private val canvas = Color.rgb(246, 248, 246)
-    private val line = Color.rgb(229, 235, 231)
+    private lateinit var themePalette: AppThemePalette
+    private val ink get() = themePalette.ink
+    private val muted get() = themePalette.muted
+    private val green get() = themePalette.primary
+    private val accent get() = themePalette.primaryText
+    private val greenBg get() = themePalette.primaryLight
+    private val amberText get() = themePalette.amberText
+    private val amberBg get() = themePalette.amberBg
+    private val canvas get() = themePalette.canvas
+    private val line get() = themePalette.line
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,6 +83,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
             finish()
             return
         }
+        themePalette = AppTheme.load(this)
         groupId = intent.getStringExtra(EXTRA_GROUP_ID).orEmpty()
         groupName = intent.getStringExtra(EXTRA_GROUP_NAME).orEmpty()
         if (groupId.isBlank()) {
@@ -89,15 +91,13 @@ class GroupActivityLogActivity : AppCompatActivity() {
             return
         }
         repository = FirestoreExpenseRepository(this)
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
+        AppTheme.applySystemBars(this, themePalette)
         createScreen()
     }
 
     override fun onResume() {
         super.onResume()
+        if (::themePalette.isInitialized && AppTheme.syncOrRecreate(this, themePalette.signature)) return
         loadActivity()
     }
 
@@ -106,20 +106,41 @@ class GroupActivityLogActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
         }
-        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val pinnedHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvas)
+        }
+        val headerInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        val headerDivider = View(this).apply {
+            setBackgroundColor(line)
+            alpha = 0f
+        }
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(36))
+            setPadding(dp(20), dp(8), dp(20), dp(32))
         }
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, windowInsets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            content.setPadding(
+            headerInner.setPadding(
                 dp(20) + insets.left,
                 dp(16) + insets.top,
                 dp(20) + insets.right,
-                dp(28) + insets.bottom
+                dp(12)
+            )
+            content.setPadding(
+                dp(20) + insets.left,
+                dp(8),
+                dp(20) + insets.right,
+                dp(32) + insets.bottom
             )
             windowInsets
         }
@@ -128,27 +149,31 @@ class GroupActivityLogActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(TextView(this).apply {
-            text = "‹"
-            textSize = 30f
-            setTextColor(green)
-            gravity = Gravity.CENTER
-            background = rounded(greenBg, 16)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            contentDescription = "Back to group"
-            setOnClickListener { finish() }
-        })
+        topRow.addView(
+            ImageView(this).apply {
+                setImageDrawable(ExpenseSubcategories.iconDrawable("M15,6L9,12L15,18", ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                background = rounded(themePalette.surface, 20, line)
+                contentDescription = "Back to group"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { finish() }
+            },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(label("Activity", 22f, ink, true))
-        subtitleText = label(groupName.ifBlank { "Expense log" }, 13f, muted, false).apply {
+        titleCol.addView(label("Activity", 20f, ink, true).apply { letterSpacing = -0.02f })
+        subtitleText = label(groupName.ifBlank { "Expense log" }, 12f, muted, false).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(1), 0, 0)
         }
         titleCol.addView(subtitleText)
         topRow.addView(
             titleCol,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(14)
+                marginStart = dp(12)
                 marginEnd = dp(8)
             }
         )
@@ -156,10 +181,10 @@ class GroupActivityLogActivity : AppCompatActivity() {
             text = "Access"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(green)
+            setTextColor(accent)
             gravity = Gravity.CENTER
-            background = rounded(greenBg, 14)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = rounded(greenBg, 14, themePalette.primaryBorder)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             isClickable = true
             isFocusable = true
             visibility = View.GONE
@@ -170,10 +195,10 @@ class GroupActivityLogActivity : AppCompatActivity() {
             accessButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(44)
+                dp(40)
             )
         )
-        content.addView(topRow, margins(bottom = 16))
+        headerInner.addView(topRow)
 
         val filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -185,7 +210,11 @@ class GroupActivityLogActivity : AppCompatActivity() {
         filterRow.addView(chipAll, chipParams(endMargin = 8))
         filterRow.addView(chipAdded, chipParams(endMargin = 8))
         filterRow.addView(chipEdited, chipParams(endMargin = 0))
-        content.addView(filterRow, margins(bottom = 10))
+        headerInner.addView(filterRow, margins(top = 12))
+
+        pinnedHeader.addView(headerInner)
+        pinnedHeader.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        root.addView(pinnedHeader)
 
         summaryCountText = label("", 12.5f, muted, false)
         content.addView(summaryCountText, margins(bottom = 12))
@@ -194,8 +223,12 @@ class GroupActivityLogActivity : AppCompatActivity() {
         content.addView(listContainer)
 
         scroll.addView(content)
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            headerDivider.alpha = (scroll.scrollY / dp(16).toFloat()).coerceIn(0f, 1f)
+        }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
         updateChipStyles()
     }
 
@@ -321,43 +354,43 @@ class GroupActivityLogActivity : AppCompatActivity() {
                 ?: items.minByOrNull { if (it.createdAtMillis > 0L) it.createdAtMillis else Long.MAX_VALUE }
                 ?: first
 
-            val addedTime = creator.createdAtMillis
-            val addedActor = ExpenseRowUi.resolveAuditActorName(members, creator.createdByUid, creator.createdByName)
-            entries += ActivityEntry(
-                key = "add:$keyBase",
-                isEdited = false,
-                actorName = addedActor,
-                timestampMillis = addedTime,
-                expenseDate = first.date,
-                category = first.category,
-                subcategory = subcategory,
-                note = note,
-                totalAmount = totalAmount,
-                typeTag = typeTag,
-                editCount = 0,
-                editChanges = emptyList(),
-                items = items
-            )
-
-            val editor = items
-                .filter { it.wasEdited }
-                .maxByOrNull { it.updatedAtMillis }
-            if (editor != null) {
-                val editedActor = ExpenseRowUi.resolveAuditActorName(members, editor.updatedByUid, editor.updatedByName)
-                val maxEditCount = items.maxOf { it.editCount }
+            if (!ExpenseRowUi.isAddedActivityHidden(items)) {
+                val addedTime = creator.createdAtMillis
+                val addedActor = ExpenseRowUi.resolveAuditActorName(members, creator.createdByUid, creator.createdByName)
                 entries += ActivityEntry(
-                    key = "edit:$keyBase",
-                    isEdited = true,
-                    actorName = editedActor,
-                    timestampMillis = editor.updatedAtMillis,
+                    key = "add:$keyBase",
+                    isEdited = false,
+                    actorName = addedActor,
+                    timestampMillis = addedTime,
                     expenseDate = first.date,
                     category = first.category,
                     subcategory = subcategory,
                     note = note,
                     totalAmount = totalAmount,
                     typeTag = typeTag,
-                    editCount = maxEditCount,
-                    editChanges = editor.lastEditChanges,
+                    editCount = 0,
+                    editChanges = emptyList(),
+                    items = items
+                )
+            }
+
+            val editHistory = ExpenseRowUi.extractEditHistory(items)
+            val maxEditCount = items.maxOf { it.editCount }.coerceAtLeast(editHistory.size)
+            editHistory.forEachIndexed { revIdx, rev ->
+                val editedActor = ExpenseRowUi.resolveAuditActorName(members, rev.actorUid, rev.actorName)
+                entries += ActivityEntry(
+                    key = "edit:$keyBase:${rev.timestampMillis}:$revIdx",
+                    isEdited = true,
+                    actorName = editedActor,
+                    timestampMillis = rev.timestampMillis,
+                    expenseDate = first.date,
+                    category = first.category,
+                    subcategory = subcategory,
+                    note = note,
+                    totalAmount = totalAmount,
+                    typeTag = typeTag,
+                    editCount = (maxEditCount - revIdx).coerceAtLeast(1),
+                    editChanges = rev.changes,
                     items = items
                 )
             }
@@ -380,7 +413,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
         fun style(chip: TextView, selected: Boolean) {
             chip.setTextColor(if (selected) Color.WHITE else ink)
             chip.background = rounded(
-                if (selected) green else Color.WHITE,
+                if (selected) green else themePalette.surface,
                 20,
                 if (selected) null else line
             )
@@ -428,10 +461,6 @@ class GroupActivityLogActivity : AppCompatActivity() {
             return
         }
 
-        val memberNamesMap = buildMap {
-            members.forEach { m -> put(m.id, ExpenseRowUi.displayMemberName(currentGroup, m)) }
-            families.forEach { f -> put(MultiFamilyHelper.familyTargetId(f.id), f.name) }
-        }
         val timeFmt = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault())
 
         visible.forEachIndexed { idx, entry ->
@@ -440,16 +469,17 @@ class GroupActivityLogActivity : AppCompatActivity() {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    ExpenseRowUi.showItemOptions(
-                        activity = this@GroupActivityLogActivity,
-                        repository = repository,
-                        group = currentGroup,
-                        groupId = groupId,
-                        items = entry.items,
-                        memberNames = memberNamesMap,
-                        members = members,
-                        onChanged = { loadActivity() }
-                    )
+                    val first = entry.items.firstOrNull() ?: return@setOnClickListener
+                    val isShared = entry.items.size > 1 || first.resolvedType == EXPENSE_TYPE_SHARED
+                    val intent = Intent(this@GroupActivityLogActivity, ExpenseHistoryActivity::class.java)
+                        .putExtra(ExpenseHistoryActivity.EXTRA_GROUP_ID, groupId)
+                        .putExtra(ExpenseHistoryActivity.EXTRA_GROUP_NAME, currentGroup?.name.orEmpty())
+                    if (isShared && !first.splitId.isNullOrBlank()) {
+                        intent.putExtra(ExpenseHistoryActivity.EXTRA_SPLIT_ID, first.splitId)
+                    } else {
+                        intent.putExtra(ExpenseHistoryActivity.EXTRA_EXPENSE_ID, first.id)
+                    }
+                    startActivity(intent)
                 }
             }
 
@@ -461,7 +491,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
                 text = if (entry.isEdited) "EDITED" else "ADDED"
                 textSize = 10f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(if (entry.isEdited) amberText else green)
+                setTextColor(if (entry.isEdited) amberText else accent)
                 setPadding(dp(8), dp(2), dp(8), dp(2))
                 background = rounded(if (entry.isEdited) amberBg else greenBg, 6)
             }
@@ -478,9 +508,9 @@ class GroupActivityLogActivity : AppCompatActivity() {
                         text = entry.typeTag
                         textSize = 10f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(Color.rgb(92, 108, 102))
+                        setTextColor(muted)
                         setPadding(dp(7), dp(2), dp(7), dp(2))
-                        background = rounded(Color.rgb(239, 243, 240), 6)
+                        background = rounded(themePalette.surfaceMuted, 6)
                     },
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -508,7 +538,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
             } else {
                 "M12,5V19M5,12H19"
             }
-            val iconTint = if (entry.isEdited) amberText else green
+            val iconTint = if (entry.isEdited) amberText else accent
             val iconBg = if (entry.isEdited) amberBg else greenBg
             bodyRow.addView(
                 ImageView(this).apply {
@@ -571,23 +601,6 @@ class GroupActivityLogActivity : AppCompatActivity() {
             )
             row.addView(bodyRow)
 
-            if (entry.isEdited && entry.editChanges.isNotEmpty()) {
-                val diffBox = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
-                    background = rounded(amberBg, 10, Color.rgb(239, 217, 173))
-                }
-                entry.editChanges.forEachIndexed { cIdx, changeText ->
-                    diffBox.addView(
-                        label(changeText, 12f, Color.rgb(112, 72, 18), false).apply {
-                            setLineSpacing(dp(1).toFloat(), 1f)
-                        },
-                        margins(bottom = if (cIdx == entry.editChanges.lastIndex) 0 else 3)
-                    )
-                }
-                row.addView(diffBox, margins(top = 9))
-            }
-
             listContainer.addView(row, margins(bottom = if (idx == visible.lastIndex) 0 else 9))
         }
     }
@@ -610,7 +623,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        background = rounded(Color.WHITE, 18, line)
+        background = rounded(themePalette.surface, 18, line)
     }
 
     private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {

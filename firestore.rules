@@ -479,7 +479,7 @@ service cloud.firestore {
           isValidEditCountUpdate() &&
           request.resource.data.updatedAt == request.time;
 
-        allow delete: if isGroupMemberById(groupId);
+        allow delete: if isGroupOwnerById(groupId);
       }
     }
 

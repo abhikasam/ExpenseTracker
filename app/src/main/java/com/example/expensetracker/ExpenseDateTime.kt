@@ -3,7 +3,6 @@ package com.example.expensetracker
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -23,9 +22,9 @@ internal object ExpenseDateTime {
     private const val LEGACY_SPACE_PATTERN = "yyyy-MM-dd HH:mm"
     private const val LEGACY_DATE_PATTERN = "yyyy-MM-dd"
 
-    private val ink = Color.rgb(32, 47, 43)
-    private val line = Color.rgb(229, 235, 231)
-    private val fieldBg = Color.rgb(247, 249, 247)
+    private val ink get() = AppTheme.current.ink
+    private val line get() = AppTheme.current.line
+    private val fieldBg get() = AppTheme.current.canvas
 
     fun now(): Calendar = Calendar.getInstance().apply {
         set(Calendar.SECOND, 0)
@@ -115,6 +114,83 @@ internal object ExpenseDateTime {
             }
         )
         return row
+    }
+
+    fun formatCombinedLabel(activity: Activity, calendar: Calendar, compact: Boolean = false): String {
+        val datePattern = if (compact) "d MMM" else "MMM d, yyyy"
+        val timePattern = if (DateFormat.is24HourFormat(activity)) "HH:mm" else "h:mm a"
+        val dateStr = SimpleDateFormat(datePattern, Locale.getDefault()).format(calendar.time)
+        val timeStr = SimpleDateFormat(timePattern, Locale.getDefault()).format(calendar.time)
+        return "$dateStr, $timeStr"
+    }
+
+    fun buildCombinedPickerField(
+        activity: Activity,
+        selected: Calendar,
+        compact: Boolean = false,
+        onChanged: () -> Unit = {}
+    ): LinearLayout {
+        val palette = AppTheme.palette(activity)
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(
+                dp(activity, if (compact) 8 else 13),
+                0,
+                dp(activity, if (compact) 7 else 13),
+                0
+            )
+            background = GradientDrawable().apply {
+                setColor(fieldBg)
+                cornerRadius = dp(activity, 14).toFloat()
+                setStroke(dp(activity, 1), line)
+            }
+            contentDescription = "Select expense date and time"
+            isClickable = true
+            isFocusable = true
+        }
+        val calendarIcon = android.widget.ImageView(activity).apply {
+            setImageDrawable(
+                ExpenseSubcategories.iconDrawable(
+                    "M4,6H20V20H4ZM4,10H20M8,3V7M16,3V7",
+                    palette.muted
+                )
+            )
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }
+        val valueText = TextView(activity).apply {
+            text = formatCombinedLabel(activity, selected, compact)
+            textSize = if (compact) 11.5f else 14.5f
+            setTextColor(ink)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(activity, if (compact) 5 else 10), 0, dp(activity, if (compact) 2 else 4), 0)
+        }
+        val chevronIcon = android.widget.ImageView(activity).apply {
+            setImageDrawable(
+                ExpenseSubcategories.iconDrawable(
+                    "M6,9L12,15L18,9",
+                    palette.muted
+                )
+            )
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }
+        container.addView(calendarIcon, LinearLayout.LayoutParams(dp(activity, if (compact) 14 else 18), dp(activity, if (compact) 14 else 18)))
+        container.addView(valueText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        container.addView(chevronIcon, LinearLayout.LayoutParams(dp(activity, if (compact) 12 else 14), dp(activity, if (compact) 12 else 14)))
+
+        container.setOnClickListener {
+            showDatePicker(activity, selected) {
+                valueText.text = formatCombinedLabel(activity, selected, compact)
+                onChanged()
+                showTimePicker(activity, selected) {
+                    valueText.text = formatCombinedLabel(activity, selected, compact)
+                    onChanged()
+                }
+            }
+        }
+        return container
     }
 
     private fun showDatePicker(activity: Activity, target: Calendar, onPicked: () -> Unit) {

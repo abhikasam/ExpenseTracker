@@ -24,7 +24,7 @@ import kotlin.math.abs
  */
 object ExpenseExcelExporter {
 
-    private const val XLSX_MIME =
+    internal const val XLSX_MIME =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     data class Settlement(
@@ -362,7 +362,7 @@ object ExpenseExcelExporter {
 
         // Row 2: Subtitle
         val memberLabel = if (members.size == 1) "1 member" else "${members.size} members"
-        val txLabel = if (displayItemCount == 1) "1 transaction" else "$displayItemCount transactions"
+        val txLabel = if (displayItemCount == 1) "1 expense" else "$displayItemCount expenses"
         rows.append(rowXml(r, 20.0) {
             append(strCell("A$r", "Generated $generatedText  •  $txLabel  •  $memberLabel", S_SUBTITLE))
             for (col in listOf("B", "C", "D")) append(emptyCell("$col$r", S_SUBTITLE))
@@ -378,7 +378,7 @@ object ExpenseExcelExporter {
         rows.append(rowXml(r, 18.0) {
             append(strCell("A$r", "TOTAL SPENT", S_KPI_LABEL))
             append(strCell("B$r", "THIS MONTH", S_KPI_LABEL))
-            append(strCell("C$r", "TRANSACTIONS", S_KPI_LABEL))
+            append(strCell("C$r", "EXPENSES", S_KPI_LABEL))
             append(strCell("D$r", "MEMBERS", S_KPI_LABEL))
         })
         r++
@@ -523,13 +523,13 @@ object ExpenseExcelExporter {
                 rows.append(rowXml(r, 14.0) {})
                 r++
                 rows.append(rowXml(r, 22.0) {
-                    append(strCell("A$r", "Family Summary", S_SECTION))
+                    append(strCell("A$r", "Sub-group Summary", S_SECTION))
                     for (col in listOf("B", "C", "D")) append(emptyCell("$col$r", S_SECTION))
                 })
                 merges += "A$r:D$r"
                 r++
                 rows.append(rowXml(r, 24.0) {
-                    append(strCell("A$r", "Family", S_HEADER_LEFT))
+                    append(strCell("A$r", "Sub-group", S_HEADER_LEFT))
                     append(strCell("B$r", "Members", S_HEADER_CENTER))
                     append(strCell("C$r", "Total Paid (₹)", S_HEADER_RIGHT))
                     append(strCell("D$r", "Balance", S_HEADER_CENTER))
@@ -564,15 +564,15 @@ object ExpenseExcelExporter {
                     rows.append(rowXml(r, 14.0) {})
                     r++
                     rows.append(rowXml(r, 22.0) {
-                        append(strCell("A$r", "Family Balances (Who Owes Whom)", S_SECTION))
+                        append(strCell("A$r", "Sub-group Balances (Who Owes Whom)", S_SECTION))
                         for (col in listOf("B", "C", "D")) append(emptyCell("$col$r", S_SECTION))
                     })
                     merges += "A$r:D$r"
                     r++
                     rows.append(rowXml(r, 24.0) {
-                        append(strCell("A$r", "From Family", S_HEADER_LEFT))
+                        append(strCell("A$r", "From Sub-group", S_HEADER_LEFT))
                         append(strCell("B$r", "Action", S_HEADER_CENTER))
-                        append(strCell("C$r", "To Family", S_HEADER_LEFT))
+                        append(strCell("C$r", "To Sub-group", S_HEADER_LEFT))
                         append(strCell("D$r", "Amount (₹)", S_HEADER_RIGHT))
                     })
                     r++
@@ -688,7 +688,7 @@ object ExpenseExcelExporter {
         })
         r++
         rows.append(rowXml(r, 20.0) {
-            append(strCell("A$r", "Generated $generatedText  •  ${displayItems.size} transactions", S_SUBTITLE))
+            append(strCell("A$r", "Generated $generatedText  •  ${displayItems.size} expenses", S_SUBTITLE))
             for (col in listOf("B", "C", "D", "E", "F", "G", "H")) append(emptyCell("$col$r", S_SUBTITLE))
         })
         r++
