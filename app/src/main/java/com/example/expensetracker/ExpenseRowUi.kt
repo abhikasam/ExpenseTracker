@@ -202,8 +202,8 @@ internal object ExpenseRowUi {
         if (kotlin.math.abs(oldAmount - newAmount) > 0.009) {
             diffs += "Amount: ₹${formatAmount(oldAmount)} → ₹${formatAmount(newAmount)}"
         }
-        if (oldCategory != newCategory) {
-            diffs += "Category: $oldCategory → $newCategory"
+        if (oldCategory.trim() != newCategory.trim()) {
+            diffs += "Category: ${oldCategory.trim()} → ${newCategory.trim()}"
         }
         val cleanNewSub = newSubcategory?.takeIf { it.isNotBlank() }
         if (oldSubcategory != cleanNewSub) {

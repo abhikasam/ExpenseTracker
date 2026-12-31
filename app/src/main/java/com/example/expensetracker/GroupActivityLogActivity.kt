@@ -28,6 +28,8 @@ class GroupActivityLogActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_GROUP_ID = "group_id"
         const val EXTRA_GROUP_NAME = "group_name"
+        private const val ADDED_TTL_MILLIS = 24L * 60L * 60L * 1000L
+        private const val EDITED_TTL_MILLIS = 30L * 24L * 60L * 60L * 1000L
     }
 
     private enum class FilterMode { ALL, ADDED, EDITED }
@@ -207,6 +209,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
     private fun buildActivityEntries(expenses: List<Expense>): List<ActivityEntry> {
         val grouped = ExpenseRowUi.groupExpensesForDisplay(expenses)
         val entries = mutableListOf<ActivityEntry>()
+        val now = System.currentTimeMillis()
 
         grouped.forEach { items ->
             val first = items.first()
@@ -229,27 +232,29 @@ class GroupActivityLogActivity : AppCompatActivity() {
                 ?: first
 
             val addedTime = creator.createdAtMillis
-            val addedActor = ExpenseRowUi.resolveAuditActorName(members, creator.createdByUid, creator.createdByName)
-            entries += ActivityEntry(
-                key = "add:$keyBase",
-                isEdited = false,
-                actorName = addedActor,
-                timestampMillis = addedTime,
-                expenseDate = first.date,
-                category = first.category,
-                subcategory = subcategory,
-                note = note,
-                totalAmount = totalAmount,
-                typeTag = typeTag,
-                editCount = 0,
-                editChanges = emptyList(),
-                items = items
-            )
+            if (addedTime > 0L && (now - addedTime) <= ADDED_TTL_MILLIS) {
+                val addedActor = ExpenseRowUi.resolveAuditActorName(members, creator.createdByUid, creator.createdByName)
+                entries += ActivityEntry(
+                    key = "add:$keyBase",
+                    isEdited = false,
+                    actorName = addedActor,
+                    timestampMillis = addedTime,
+                    expenseDate = first.date,
+                    category = first.category,
+                    subcategory = subcategory,
+                    note = note,
+                    totalAmount = totalAmount,
+                    typeTag = typeTag,
+                    editCount = 0,
+                    editChanges = emptyList(),
+                    items = items
+                )
+            }
 
             val editor = items
                 .filter { it.wasEdited }
                 .maxByOrNull { it.updatedAtMillis }
-            if (editor != null) {
+            if (editor != null && editor.updatedAtMillis > 0L && (now - editor.updatedAtMillis) <= EDITED_TTL_MILLIS) {
                 val editedActor = ExpenseRowUi.resolveAuditActorName(members, editor.updatedByUid, editor.updatedByName)
                 val maxEditCount = items.maxOf { it.editCount }
                 entries += ActivityEntry(
@@ -305,7 +310,7 @@ class GroupActivityLogActivity : AppCompatActivity() {
         }
         val addedCount = allEntries.count { !it.isEdited }
         val editedCount = allEntries.count { it.isEdited }
-        summaryCountText.text = "$addedCount added · $editedCount edited"
+        summaryCountText.text = "$addedCount added (last 24h) · $editedCount edited (last 30d)"
 
         listContainer.removeAllViews()
         if (visible.isEmpty()) {
@@ -313,17 +318,17 @@ class GroupActivityLogActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
                 addView(
                     label(
-                        if (filterMode == FilterMode.EDITED) "No edited expenses yet" else "No activity yet",
+                        when (filterMode) {
+                            FilterMode.ADDED -> "No expenses added in the last 24 hours"
+                            FilterMode.EDITED -> "No expenses edited in the last 30 days"
+                            FilterMode.ALL -> "No recent activity"
+                        },
                         15f, ink, true
                     ).apply { gravity = Gravity.CENTER }
                 )
                 addView(
                     label(
-                        if (filterMode == FilterMode.EDITED) {
-                            "When someone edits an expense, it will appear here."
-                        } else {
-                            "New and edited expenses in this group will appear here."
-                        },
+                        "Added entries expire after 24 hours and edited entries after 30 days.",
                         13f, muted, false
                     ).apply {
                         gravity = Gravity.CENTER
@@ -429,17 +434,34 @@ class GroupActivityLogActivity : AppCompatActivity() {
 
             val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             val actionVerb = if (entry.isEdited) "edited" else "added"
+            val categoryChange = if (entry.isEdited) {
+                entry.editChanges
+                    .firstOrNull { it.startsWith("Category: ") }
+                    ?.removePrefix("Category: ")
+                    ?.trim()
+            } else null
+            val subcategoryChange = if (entry.isEdited) {
+                entry.editChanges
+                    .firstOrNull { it.startsWith("Sub-category: ") }
+                    ?.removePrefix("Sub-category: ")
+                    ?.trim()
+            } else null
+            val displayCategory = categoryChange?.takeIf { it.isNotBlank() } ?: entry.category
             val titleLine = if (!entry.actorName.isNullOrBlank()) {
-                "${entry.actorName} $actionVerb ${entry.category}"
+                "${entry.actorName} $actionVerb $displayCategory"
             } else {
-                "${entry.category} (${if (entry.isEdited) "edited" else "added"})"
+                "$displayCategory (${if (entry.isEdited) "edited" else "added"})"
             }
             textCol.addView(label(titleLine, 14f, ink, true).apply {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             })
             val subParts = mutableListOf<String>()
-            if (!entry.subcategory.isNullOrBlank()) subParts += entry.subcategory
+            if (!subcategoryChange.isNullOrBlank()) {
+                subParts += subcategoryChange
+            } else if (!entry.subcategory.isNullOrBlank()) {
+                subParts += entry.subcategory
+            }
             if (entry.note.isNotBlank()) subParts += entry.note
             if (entry.actorName.isNullOrBlank()) subParts += "Recorded before audit tracking"
             if (subParts.isNotEmpty()) {
