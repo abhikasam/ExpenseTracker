@@ -1074,7 +1074,7 @@ class AddExpenseActivity : AppCompatActivity() {
                 } else if (hasExistingShares) {
                     existingAmountForBucket(bucket, existingSplitSharesByMember) > 0.0
                 } else {
-                    bucket.members.isEmpty() || bucket.members.any { it.includeInFamilySplit }
+                    true
                 }
                 val famCheck = CheckBox(this).apply {
                     buttonTintList = ColorStateList.valueOf(green)
@@ -1140,7 +1140,7 @@ class AddExpenseActivity : AppCompatActivity() {
                         isChecked = if (hasExistingShares) {
                             (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
                         } else {
-                            member.includeInFamilySplit
+                            true
                         }
                         setOnCheckedChangeListener { _, checked ->
                             if (!suppressWatcher) {

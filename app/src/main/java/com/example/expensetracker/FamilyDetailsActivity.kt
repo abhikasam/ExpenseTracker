@@ -514,13 +514,15 @@ class FamilyDetailsActivity : AppCompatActivity() {
         } else {
             val showTags = currentGroup?.isPersonal != true &&
                 (allMembers.size > 1 || allFamilies.size > 1)
+            val familyTagsMap = ExpenseRowUi.buildFamilyNameByTargetId(currentGroup, allMembers, allFamilies)
             famTransactions.forEach { items ->
                 val row = ExpenseRowUi.buildTransactionRow(
                     activity = this,
                     items = items,
                     memberNames = memberNamesMap,
                     showMemberTags = showTags,
-                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, allMembers, items)
+                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, allMembers, items),
+                    targetFamilyNames = familyTagsMap
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,

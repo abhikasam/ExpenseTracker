@@ -253,6 +253,25 @@ internal object ExpenseRowUi {
             }
         }
 
+    fun buildFamilyNameByTargetId(
+        group: ExpenseGroup?,
+        members: List<GroupMember>,
+        families: List<GroupFamily>
+    ): Map<String, String>? {
+        if (group?.isMultiFamily != true) return null
+        val buckets = MultiFamilyHelper.buildFamilyBuckets(
+            families = families,
+            members = members,
+            includeEmptyFamilies = true
+        )
+        return buildMap {
+            buckets.forEach { bucket ->
+                bucket.family?.let { put(MultiFamilyHelper.familyTargetId(it.id), it.name) }
+                bucket.members.forEach { member -> put(member.id, bucket.name) }
+            }
+        }
+    }
+
     fun buildTransactionRow(
         activity: Activity,
         items: List<Expense>,
@@ -260,6 +279,7 @@ internal object ExpenseRowUi {
         focusMemberId: String? = null,
         showMemberTags: Boolean = true,
         auditSummary: String? = null,
+        targetFamilyNames: Map<String, String>? = null,
         onClick: () -> Unit
     ): LinearLayout {
         val first = items.first()
@@ -320,11 +340,22 @@ internal object ExpenseRowUi {
                     val name = memberNames[id] ?: "Unknown"
                     "$name paid"
                 }
-                val otherTags = first.splitShares
-                    .map { it.memberId }
-                    .filter { it !in payerIds }
-                    .distinct()
-                    .map { id -> memberNames[id] ?: "Unknown" }
+                val otherTags = if (targetFamilyNames != null) {
+                    val paidByFamilyTargetNames = payerIds
+                        .filter { MultiFamilyHelper.isFamilyTargetId(it) }
+                        .mapNotNull { targetFamilyNames[it] }
+                        .toSet()
+                    first.splitShares
+                        .map { targetFamilyNames[it.memberId] ?: memberNames[it.memberId] ?: "Unknown" }
+                        .filter { it !in paidByFamilyTargetNames }
+                        .distinct()
+                } else {
+                    first.splitShares
+                        .map { it.memberId }
+                        .filter { it !in payerIds }
+                        .distinct()
+                        .map { id -> memberNames[id] ?: "Unknown" }
+                }
                 payerTags + otherTags
             }
             else -> listOf(memberNames[first.paidByMemberId] ?: "Unknown")

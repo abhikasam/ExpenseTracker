@@ -48,7 +48,7 @@ class GroupExpensesActivity : AppCompatActivity() {
     private lateinit var membersContainer: LinearLayout
     private var members: List<GroupMember> = emptyList()
     private var families: List<GroupFamily> = emptyList()
-    private val collapsedFamilyKeys = mutableSetOf<String>()
+    private val expandedFamilyKeys = mutableSetOf<String>()
     private var allExpenses: List<Expense> = emptyList()
     private var activeFilter: ExpenseDateFilter.Filter = ExpenseDateFilter.Filter()
     private lateinit var filterBar: ExpenseDateFilter.FilterBarController
@@ -605,11 +605,13 @@ class GroupExpensesActivity : AppCompatActivity() {
             if (missingEmail && !member.phone.isNullOrBlank()) {
                 nameColumn.addView(label(member.phone, 11f, muted, false))
             }
-            val net = splitNetByMember[member.id] ?: 0.0
-            if (net < -0.009) {
-                nameColumn.addView(label("Owes ₹${formatAmount(-net)}", 11f, oweRed, true))
-            } else if (net > 0.009) {
-                nameColumn.addView(label("Gets back ₹${formatAmount(net)}", 11f, green, true))
+            if (!isMultiFamilyGroup) {
+                val net = splitNetByMember[member.id] ?: 0.0
+                if (net < -0.009) {
+                    nameColumn.addView(label("Owes ₹${formatAmount(-net)}", 11f, oweRed, true))
+                } else if (net > 0.009) {
+                    nameColumn.addView(label("Gets back ₹${formatAmount(net)}", 11f, green, true))
+                }
             }
             row.addView(nameColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (canDeleteGroup && (missingEmail || isMultiFamilyGroup)) {
@@ -652,6 +654,60 @@ class GroupExpensesActivity : AppCompatActivity() {
             if (buckets.isEmpty()) {
                 membersContainer.addView(label("Tap + Add family to create your first family.", 13f, muted, false))
             } else {
+                data class FamilyCardViews(
+                    val key: String,
+                    val name: String,
+                    val toggleBtn: ImageView,
+                    val membersBody: LinearLayout,
+                    val famHeader: LinearLayout,
+                    val headerLp: LinearLayout.LayoutParams
+                )
+                val familyCardViews = mutableListOf<FamilyCardViews>()
+
+                val toggleAllRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                }
+                val toggleAllBtn = TextView(this).apply {
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(green)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    background = rounded(Color.rgb(231, 240, 234), 10)
+                    isClickable = true
+                    isFocusable = true
+                }
+                fun updateToggleAllLabel() {
+                    val allExpanded = buckets.isNotEmpty() && buckets.all { it.key in expandedFamilyKeys }
+                    toggleAllBtn.text = if (allExpanded) "Collapse all" else "Expand all"
+                }
+                fun applyCardState(cv: FamilyCardViews, expanded: Boolean, animate: Boolean) {
+                    val targetRotation = if (expanded) 0f else -90f
+                    if (animate) {
+                        cv.toggleBtn.animate().rotation(targetRotation).setDuration(150L).start()
+                    } else {
+                        cv.toggleBtn.rotation = targetRotation
+                    }
+                    cv.toggleBtn.contentDescription =
+                        if (expanded) "Collapse ${cv.name}" else "Expand ${cv.name}"
+                    cv.membersBody.visibility = if (expanded) View.VISIBLE else View.GONE
+                    cv.headerLp.bottomMargin = if (expanded) dp(8) else 0
+                    cv.famHeader.layoutParams = cv.headerLp
+                }
+                updateToggleAllLabel()
+                toggleAllBtn.setOnClickListener {
+                    val shouldExpand = !buckets.all { it.key in expandedFamilyKeys }
+                    if (shouldExpand) {
+                        expandedFamilyKeys.addAll(buckets.map { it.key })
+                    } else {
+                        expandedFamilyKeys.clear()
+                    }
+                    familyCardViews.forEach { cv -> applyCardState(cv, shouldExpand, animate = true) }
+                    updateToggleAllLabel()
+                }
+                toggleAllRow.addView(toggleAllBtn)
+                membersContainer.addView(toggleAllRow, margins(bottom = 8))
+
                 buckets.forEachIndexed { bIdx, bucket ->
                     val famCard = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
@@ -662,7 +718,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                     }
-                    val isCollapsed = bucket.key in collapsedFamilyKeys
+                    val isCollapsed = bucket.key !in expandedFamilyKeys
                     val chevronPath = "M6,9L12,15L18,9"
                     val toggleBtn = ImageView(this).apply {
                         setImageDrawable(ExpenseSubcategories.iconDrawable(chevronPath, muted))
@@ -771,20 +827,19 @@ class GroupExpensesActivity : AppCompatActivity() {
                     }
                     famCard.addView(membersBody)
 
+                    val cardViews = FamilyCardViews(bucket.key, bucket.name, toggleBtn, membersBody, famHeader, headerLp)
+                    familyCardViews += cardViews
+
                     toggleBtn.setOnClickListener {
-                        val nowCollapsed = if (bucket.key in collapsedFamilyKeys) {
-                            collapsedFamilyKeys.remove(bucket.key)
+                        val nowExpanded = if (bucket.key in expandedFamilyKeys) {
+                            expandedFamilyKeys.remove(bucket.key)
                             false
                         } else {
-                            collapsedFamilyKeys.add(bucket.key)
+                            expandedFamilyKeys.add(bucket.key)
                             true
                         }
-                        toggleBtn.animate().rotation(if (nowCollapsed) -90f else 0f).setDuration(150L).start()
-                        toggleBtn.contentDescription =
-                            if (nowCollapsed) "Expand ${bucket.name}" else "Collapse ${bucket.name}"
-                        membersBody.visibility = if (nowCollapsed) View.GONE else View.VISIBLE
-                        headerLp.bottomMargin = if (nowCollapsed) 0 else dp(8)
-                        famHeader.layoutParams = headerLp
+                        applyCardState(cardViews, nowExpanded, animate = true)
+                        updateToggleAllLabel()
                     }
 
                     membersContainer.addView(
@@ -817,38 +872,6 @@ class GroupExpensesActivity : AppCompatActivity() {
                     )
                 }
                 membersContainer.addView(familyBox, margins(top = 8))
-            }
-
-            val personSettlements = settlements.filter {
-                !MultiFamilyHelper.isFamilyTargetId(it.fromMemberId) &&
-                    !MultiFamilyHelper.isFamilyTargetId(it.toMemberId)
-            }
-            if (personSettlements.isNotEmpty()) {
-                val summaryBox = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    background = rounded(Color.rgb(244, 247, 244), 12, line)
-                }
-                summaryBox.addView(label("PERSON BALANCES (1:1 INSIDE FAMILY)", 10.5f, muted, true), margins(bottom = 6))
-                personSettlements.forEachIndexed { index, settlement ->
-                    val fromName = memberNamesMap[settlement.fromMemberId] ?: "Unknown"
-                    val toName = memberNamesMap[settlement.toMemberId] ?: "Unknown"
-                    val lineRow = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                    }
-                    val verb = if (fromName == "You") "owe" else "owes"
-                    lineRow.addView(
-                        label("$fromName $verb $toName", 13f, ink, false),
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    )
-                    lineRow.addView(label("₹${formatAmount(settlement.amount)}", 13f, oweRed, true))
-                    summaryBox.addView(
-                        lineRow,
-                        margins(bottom = if (index == personSettlements.lastIndex) 0 else 5)
-                    )
-                }
-                membersContainer.addView(summaryBox, margins(top = 8))
             }
         } else if (members.isEmpty()) {
             membersContainer.addView(label("Add people to track who paid.", 13f, muted, false))
@@ -1629,6 +1652,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             expenseList.addView(empty)
         } else {
             val displayItems = ExpenseRowUi.groupExpensesForDisplay(scopedExpenses)
+            val familyTagsMap = ExpenseRowUi.buildFamilyNameByTargetId(currentGroup, loadedMembers, families)
             val recentItems = displayItems.take(3)
             recentItems.forEach { item ->
                 val row = ExpenseRowUi.buildTransactionRow(
@@ -1637,7 +1661,8 @@ class GroupExpensesActivity : AppCompatActivity() {
                     memberNames = memberNames,
                     showMemberTags = !isPersonalGroup &&
                         (loadedMembers.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1)),
-                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, loadedMembers, item)
+                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, loadedMembers, item),
+                    targetFamilyNames = familyTagsMap
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,

@@ -349,6 +349,7 @@ class MemberDetailsActivity : AppCompatActivity() {
             }
             transactionsList.addView(empty)
         } else {
+            val familyTagsMap = ExpenseRowUi.buildFamilyNameByTargetId(currentGroup, members, families)
             memberTransactions.forEach { items ->
                 val row = ExpenseRowUi.buildTransactionRow(
                     activity = this,
@@ -356,7 +357,8 @@ class MemberDetailsActivity : AppCompatActivity() {
                     memberNames = memberNames,
                     focusMemberId = member.id,
                     showMemberTags = !isPersonal && (members.size > 1 || (currentGroup?.isMultiFamily == true && families.size > 1)),
-                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, members, items)
+                    auditSummary = ExpenseRowUi.buildAuditSummaryLine(currentGroup, members, items),
+                    targetFamilyNames = familyTagsMap
                 ) {
                     ExpenseRowUi.showItemOptions(
                         activity = this,
