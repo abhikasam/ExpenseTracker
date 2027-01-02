@@ -1112,7 +1112,9 @@ class MainActivity : AppCompatActivity() {
                         gravity = Gravity.CENTER
                         setPadding(dp(16), dp(26), dp(16), dp(26))
                         background = rounded(canvas, 14, line)
-                        addView(label("No notifications yet", 14f, ink, true))
+                        addView(label("No notifications yet", 14f, ink, true).apply {
+                            gravity = Gravity.CENTER
+                        })
                         addView(
                             label(
                                 "Group invites, responses, and expense updates will appear here.",
@@ -1718,7 +1720,9 @@ class MainActivity : AppCompatActivity() {
                         gravity = Gravity.CENTER
                         setPadding(dp(16), dp(22), dp(16), dp(22))
                         background = rounded(canvas, 14, line)
-                        addView(label("No pending invitations", 14f, ink, true))
+                        addView(label("No pending invitations", 14f, ink, true).apply {
+                            gravity = Gravity.CENTER
+                        })
                         addView(
                             label("You'll see new group invites here before joining.", 12f, muted, false).apply {
                                 gravity = Gravity.CENTER
