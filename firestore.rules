@@ -198,6 +198,32 @@ service cloud.firestore {
       return isPendingInviteeData(resource.data) && (declinedOnly || acceptedOnly);
     }
 
+    function isLeavingGroupAsMember() {
+      let email = request.auth.token.email.lower();
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let oldMembers = resource.data.memberEmails;
+      let newMembers = request.resource.data.memberEmails;
+      let oldViewers = ('activityViewerEmails' in resource.data && resource.data.activityViewerEmails is list)
+        ? resource.data.activityViewerEmails : [];
+      let newViewers = ('activityViewerEmails' in request.resource.data && request.resource.data.activityViewerEmails is list)
+        ? request.resource.data.activityViewerEmails : [];
+      let removedOnlySelfFromMembers = newMembers.size() == oldMembers.size() - 1 &&
+        !(email in newMembers) &&
+        oldMembers.hasAll(newMembers);
+      let viewersSafe = !changed.hasAny(['activityViewerEmails']) || (
+        !(email in newViewers) &&
+        oldViewers.hasAll(newViewers) &&
+        (email in oldViewers ? newViewers.size() == oldViewers.size() - 1 : newViewers.size() == oldViewers.size())
+      );
+      return isGroupMemberData(resource.data) &&
+        !isGroupOwnerData(resource.data) &&
+        resource.data.isPersonal == false &&
+        email in oldMembers &&
+        changed.hasOnly(['memberEmails', 'activityViewerEmails']) &&
+        removedOnlySelfFromMembers &&
+        viewersSafe;
+    }
+
     function groupPath(groupId) {
       return /databases/$(database)/documents/groups/$(groupId);
     }
@@ -468,6 +494,8 @@ service cloud.firestore {
         areImmutableFieldsUnchanged(['ownerUid', 'isPersonal', 'createdAt']) &&
         isValidGroup(request.resource.data)) ||
         (isAcceptingOrDecliningOwnInvite() &&
+          isValidGroup(request.resource.data)) ||
+        (isLeavingGroupAsMember() &&
           isValidGroup(request.resource.data));
 
       allow delete: if isGroupOwnerData(resource.data) &&

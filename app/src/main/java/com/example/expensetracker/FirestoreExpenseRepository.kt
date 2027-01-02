@@ -809,6 +809,32 @@ class FirestoreExpenseRepository(context: Context) {
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
 
+    /**
+     * Disconnects the currently signed-in non-owner member from a shared group
+     * by removing their email from [FIELD_GROUP_MEMBER_EMAILS] and
+     * [FIELD_GROUP_ACTIVITY_VIEWER_EMAILS] while preserving historical expenses.
+     */
+    fun disconnectFromGroup(
+        groupId: String,
+        userEmail: String,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val normalizedEmail = userEmail.trim().lowercase(Locale.ROOT)
+        if (groupId.isBlank() || normalizedEmail.isBlank()) {
+            onComplete(Result.failure(IllegalArgumentException("Missing group or email.")))
+            return
+        }
+        db.collection(COLLECTION_GROUPS).document(groupId)
+            .update(
+                mapOf(
+                    FIELD_GROUP_MEMBER_EMAILS to FieldValue.arrayRemove(normalizedEmail),
+                    FIELD_GROUP_ACTIVITY_VIEWER_EMAILS to FieldValue.arrayRemove(normalizedEmail)
+                )
+            )
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
     fun declineInvitation(
         groupId: String,
         userEmail: String,

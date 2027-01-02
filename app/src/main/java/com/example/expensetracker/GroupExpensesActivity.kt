@@ -372,6 +372,49 @@ class GroupExpensesActivity : AppCompatActivity() {
         }
     }
 
+    private fun confirmDisconnectFromGroup() {
+        val user = FirebaseAuth.getInstance().currentUser
+        val userEmail = user?.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (canDeleteGroup || isPersonalGroup || userEmail.isBlank()) return
+        val group = currentGroup ?: return
+
+        AlertDialog.Builder(this)
+            .setTitle("Disconnect from $groupName?")
+            .setMessage(
+                "You will no longer see or access this group until the owner invites you again.\n\n" +
+                    "Existing expenses and splits in the group will stay intact."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Disconnect") { _, _ ->
+                repository.disconnectFromGroup(groupId, userEmail) { result ->
+                    if (isFinishing || isDestroyed) return@disconnectFromGroup
+                    result.onSuccess {
+                        if (group.ownerUid.isNotBlank() && group.ownerUid != user?.uid) {
+                            val actorLabel = user?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: userEmail
+                            repository.sendInAppNotification(
+                                recipientUids = listOf(group.ownerUid),
+                                type = "invite_response",
+                                title = "Member disconnected",
+                                body = "$actorLabel left $groupName",
+                                groupId = groupId,
+                                groupName = groupName
+                            )
+                        }
+                        Toast.makeText(this, "Disconnected from $groupName", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { error ->
+                        Log.w("GroupExpenses", "Could not disconnect from group $groupId", error)
+                        Toast.makeText(
+                            this,
+                            "Couldn't disconnect right now. Please try again.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun createScreen() {
         val root = FrameLayout(this).apply {
             setBackgroundColor(canvas)
@@ -509,7 +552,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(dp(40), dp(40))
         )
 
-        if (canDeleteGroup) {
+        if (!isPersonalGroup) {
             topRow.addView(
                 ImageView(this).apply {
                     setImageDrawable(ExpenseSubcategories.iconDrawable(ICON_MORE, ink))
@@ -522,13 +565,20 @@ class GroupExpensesActivity : AppCompatActivity() {
                     isFocusable = true
                     setOnClickListener { anchor ->
                         PopupMenu(this@GroupExpensesActivity, anchor).apply {
-                            menu.add("Rename group").setOnMenuItemClickListener {
-                                showEditGroupNameDialog()
-                                true
-                            }
-                            menu.add("Delete group").setOnMenuItemClickListener {
-                                confirmDeleteGroup()
-                                true
+                            if (canDeleteGroup) {
+                                menu.add("Rename group").setOnMenuItemClickListener {
+                                    showEditGroupNameDialog()
+                                    true
+                                }
+                                menu.add("Delete group").setOnMenuItemClickListener {
+                                    confirmDeleteGroup()
+                                    true
+                                }
+                            } else {
+                                menu.add("Disconnect from group").setOnMenuItemClickListener {
+                                    confirmDisconnectFromGroup()
+                                    true
+                                }
                             }
                         }.show()
                     }
