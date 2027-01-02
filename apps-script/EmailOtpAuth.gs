@@ -40,6 +40,11 @@ function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || "{}");
     const action = String(body.action || "").trim().toLowerCase();
+
+    if (action === "send_push") {
+      return handleSendPush(body);
+    }
+
     const email = String(body.email || "").trim().toLowerCase();
 
     if (!EMAIL_PATTERN.test(email) || email.length > 254) {
@@ -371,4 +376,206 @@ function jsonResponse(payload) {
   return ContentService
     .createTextOutput(JSON.stringify(payload))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+// ===============================================================
+// Background OS Push Notifications (FCM HTTP v1 - Free Spark Plan)
+// ===============================================================
+
+function getFcmAdminAccessToken() {
+  const cache = CacheService.getScriptCache();
+  const cached = cache.get("firebase_fcm_admin_access_token");
+  if (cached) return cached;
+
+  const clientEmail = requireProp("FIREBASE_CLIENT_EMAIL");
+  const privateKey = getNormalizedPrivateKey();
+  const now = Math.floor(Date.now() / 1000);
+  const assertion = signJwtRs256(
+    { alg: "RS256", typ: "JWT" },
+    {
+      iss: clientEmail,
+      scope: [
+        "https://www.googleapis.com/auth/identitytoolkit",
+        "https://www.googleapis.com/auth/datastore",
+        "https://www.googleapis.com/auth/firebase.messaging",
+      ].join(" "),
+      aud: "https://oauth2.googleapis.com/token",
+      iat: now,
+      exp: now + 3600,
+    },
+    privateKey
+  );
+
+  const response = UrlFetchApp.fetch("https://oauth2.googleapis.com/token", {
+    method: "post",
+    contentType: "application/x-www-form-urlencoded",
+    payload: {
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    },
+    muteHttpExceptions: true,
+  });
+
+  if (response.getResponseCode() !== 200) {
+    console.error("FCM OAuth token failed:", response.getResponseCode(), response.getContentText());
+    throw new Error("Failed to obtain Google OAuth access token for FCM.");
+  }
+  const data = JSON.parse(response.getContentText() || "{}");
+  if (!data.access_token) {
+    throw new Error("Missing access_token in FCM OAuth response.");
+  }
+  cache.put("firebase_fcm_admin_access_token", String(data.access_token), 3000);
+  return String(data.access_token);
+}
+
+function handleSendPush(body) {
+  try {
+    const idToken = String(body.idToken || "").trim();
+    const title = String(body.title || "").trim().slice(0, 120);
+    const messageBody = String(body.body || "").trim().slice(0, 300);
+    const type = String(body.type || "").trim().slice(0, 40);
+    const groupId = String(body.groupId || "").trim().slice(0, 128);
+    const groupName = String(body.groupName || "").trim().slice(0, 120);
+    const expenseId = String(body.expenseId || "").trim().slice(0, 128);
+    const splitId = String(body.splitId || "").trim().slice(0, 128);
+
+    if (!idToken || !title) {
+      return jsonResponse({ ok: false, error: "Missing idToken or title." });
+    }
+
+    const projectId = requireProp("FIREBASE_PROJECT_ID");
+    const accessToken = getFcmAdminAccessToken();
+    const authHeaders = { Authorization: `Bearer ${accessToken}` };
+
+    // 1. Verify caller's Firebase ID token
+    const verifyRes = UrlFetchApp.fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:lookup`,
+      {
+        method: "post",
+        contentType: "application/json",
+        headers: authHeaders,
+        payload: JSON.stringify({ idToken }),
+        muteHttpExceptions: true,
+      }
+    );
+    if (verifyRes.getResponseCode() !== 200) {
+      return jsonResponse({ ok: false, error: "Invalid Firebase sign-in." });
+    }
+    const verifyData = JSON.parse(verifyRes.getContentText() || "{}");
+    const caller = verifyData.users && verifyData.users[0];
+    if (!caller || !caller.localId || caller.emailVerified !== true) {
+      return jsonResponse({ ok: false, error: "Verified account required." });
+    }
+    const callerUid = String(caller.localId);
+
+    // 2. Gather recipient UIDs (direct + resolved from emails)
+    const uidSet = new Set();
+    if (Array.isArray(body.recipientUids)) {
+      body.recipientUids.forEach((u) => {
+        const clean = String(u || "").trim();
+        if (clean && clean !== callerUid) uidSet.add(clean);
+      });
+    }
+    if (Array.isArray(body.recipientEmails) && body.recipientEmails.length > 0) {
+      const cleanEmails = body.recipientEmails
+        .map((em) => String(em || "").trim().toLowerCase())
+        .filter((em) => EMAIL_PATTERN.test(em));
+      if (cleanEmails.length > 0) {
+        const emailLookupRes = UrlFetchApp.fetch(
+          `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:lookup`,
+          {
+            method: "post",
+            contentType: "application/json",
+            headers: authHeaders,
+            payload: JSON.stringify({ email: cleanEmails }),
+            muteHttpExceptions: true,
+          }
+        );
+        if (emailLookupRes.getResponseCode() === 200) {
+          const emailData = JSON.parse(emailLookupRes.getContentText() || "{}");
+          (emailData.users || []).forEach((u) => {
+            if (u && u.localId && String(u.localId) !== callerUid) {
+              uidSet.add(String(u.localId));
+            }
+          });
+        }
+      }
+    }
+
+    if (uidSet.size === 0) {
+      return jsonResponse({ ok: true, sent: 0 });
+    }
+
+    // 3. Collect FCM tokens from Firestore REST API & send via FCM HTTP v1
+    let sentCount = 0;
+    const fcmUrl = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`;
+
+    uidSet.forEach((uid) => {
+      const listUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}/fcmTokens`;
+      const listRes = UrlFetchApp.fetch(listUrl, {
+        method: "get",
+        headers: authHeaders,
+        muteHttpExceptions: true,
+      });
+      if (listRes.getResponseCode() !== 200) return;
+
+      const listData = JSON.parse(listRes.getContentText() || "{}");
+      (listData.documents || []).forEach((doc) => {
+        const token = doc.fields && doc.fields.token && doc.fields.token.stringValue;
+        if (!token) return;
+
+        const sendRes = UrlFetchApp.fetch(fcmUrl, {
+          method: "post",
+          contentType: "application/json",
+          headers: authHeaders,
+          payload: JSON.stringify({
+            message: {
+              token,
+              notification: {
+                title,
+                body: messageBody,
+              },
+              data: {
+                type,
+                title,
+                body: messageBody,
+                groupId,
+                groupName,
+                expenseId,
+                splitId,
+              },
+              android: {
+                priority: "HIGH",
+                notification: {
+                  channel_id: "expense_tracker_updates",
+                },
+              },
+            },
+          }),
+          muteHttpExceptions: true,
+        });
+
+        const code = sendRes.getResponseCode();
+        if (code >= 200 && code < 300) {
+          sentCount += 1;
+        } else {
+          const errText = sendRes.getContentText() || "";
+          if (errText.includes("UNREGISTERED") || errText.includes("NOT_FOUND")) {
+            UrlFetchApp.fetch(`https://firestore.googleapis.com/v1/${doc.name}`, {
+              method: "delete",
+              headers: authHeaders,
+              muteHttpExceptions: true,
+            });
+          } else {
+            console.warn("FCM send failed:", code, errText);
+          }
+        }
+      });
+    });
+
+    return jsonResponse({ ok: true, sent: sentCount });
+  } catch (err) {
+    console.error("handleSendPush error:", err);
+    return jsonResponse({ ok: false, error: "Could not send push notification." });
+  }
 }

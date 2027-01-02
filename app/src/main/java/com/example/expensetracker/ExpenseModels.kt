@@ -18,7 +18,11 @@ data class ExpenseGroup(
     val isPersonal: Boolean = false,
     val isMultiFamily: Boolean = false,
     val ownerUid: String = "",
+    val ownerEmail: String? = null,
+    val memberCount: Int = 0,
     val memberEmails: List<String> = emptyList(),
+    val pendingInviteEmails: List<String> = emptyList(),
+    val declinedInviteEmails: List<String> = emptyList(),
     val activityViewerEmails: List<String> = emptyList(),
     val createdAtMillis: Long = 0L,
     val thisMonthTotal: Double = 0.0,
@@ -64,6 +68,19 @@ data class EditHistoryEntry(
     val actorUid: String?,
     val actorName: String?,
     val changes: List<String>
+)
+
+data class AppNotification(
+    val id: String,
+    val type: String,
+    val title: String,
+    val body: String,
+    val groupId: String = "",
+    val groupName: String = "",
+    val expenseId: String = "",
+    val splitId: String = "",
+    val isRead: Boolean = false,
+    val createdAtMillis: Long = 0L
 )
 
 data class Expense(

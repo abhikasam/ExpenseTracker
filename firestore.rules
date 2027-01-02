@@ -18,7 +18,11 @@ rules_version = '2';
 //   - isPersonal: bool (required, immutable) - true for the user's private Personal group
 //   - isMultiFamily: bool (optional) - true for multi-family / sub-group ratio tracking
 //   - createdAt: timestamp (required, immutable) - creation timestamp (server time)
-//   - memberEmails: list<string> (required, max 100 entries) - lowercased emails of invited members
+//   - memberEmails: list<string> (required, max 100 entries) - lowercased emails of accepted members
+//   - pendingInviteEmails: list<string> | null (optional, max 100 entries) - lowercased emails awaiting invite acceptance
+//   - declinedInviteEmails: list<string> | null (optional, max 100 entries) - lowercased emails that declined the invite
+//   - ownerEmail: string | null (optional, valid email) - owner's email shown on group invitations
+//   - memberCount: int | null (optional, 0..500) - total member count shown on group invitations
 //   - activityViewerEmails: list<string> | null (optional, max 100 entries) - lowercased emails allowed by the owner to view activity
 //
 // Subcollection: groups/{groupId}/families
@@ -153,6 +157,47 @@ service cloud.firestore {
          request.auth.token.email.lower() in groupData.memberEmails);
     }
 
+    function isPendingInviteeData(groupData) {
+      return isVerifiedUser() &&
+        hasVerifiedEmail() &&
+        groupData.isPersonal == false &&
+        ('pendingInviteEmails' in groupData) &&
+        groupData.pendingInviteEmails is list &&
+        request.auth.token.email.lower() in groupData.pendingInviteEmails;
+    }
+
+    function isAcceptingOrDecliningOwnInvite() {
+      let email = request.auth.token.email.lower();
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let oldPending = ('pendingInviteEmails' in resource.data && resource.data.pendingInviteEmails is list)
+        ? resource.data.pendingInviteEmails : [];
+      let newPending = ('pendingInviteEmails' in request.resource.data && request.resource.data.pendingInviteEmails is list)
+        ? request.resource.data.pendingInviteEmails : [];
+      let oldDeclined = ('declinedInviteEmails' in resource.data && resource.data.declinedInviteEmails is list)
+        ? resource.data.declinedInviteEmails : [];
+      let newDeclined = ('declinedInviteEmails' in request.resource.data && request.resource.data.declinedInviteEmails is list)
+        ? request.resource.data.declinedInviteEmails : [];
+      let oldMembers = resource.data.memberEmails;
+      let newMembers = request.resource.data.memberEmails;
+      let removedOnlySelfFromPending = newPending.size() == oldPending.size() - 1 &&
+        !(email in newPending) &&
+        oldPending.hasAll(newPending);
+      let declinedOnly = changed.hasOnly(['pendingInviteEmails', 'declinedInviteEmails']) &&
+        removedOnlySelfFromPending &&
+        (email in newDeclined) &&
+        newDeclined.hasAll(oldDeclined) &&
+        (email in oldDeclined ? newDeclined.size() == oldDeclined.size() : newDeclined.size() == oldDeclined.size() + 1);
+      let acceptedOnly = changed.hasOnly(['pendingInviteEmails', 'memberEmails', 'declinedInviteEmails']) &&
+        removedOnlySelfFromPending &&
+        (email in newMembers) &&
+        newMembers.hasAll(oldMembers) &&
+        (email in oldMembers ? newMembers.size() == oldMembers.size() : newMembers.size() == oldMembers.size() + 1) &&
+        !(email in newDeclined) &&
+        oldDeclined.hasAll(newDeclined) &&
+        (email in oldDeclined ? newDeclined.size() == oldDeclined.size() - 1 : newDeclined.size() == oldDeclined.size());
+      return isPendingInviteeData(resource.data) && (declinedOnly || acceptedOnly);
+    }
+
     function groupPath(groupId) {
       return /databases/$(database)/documents/groups/$(groupId);
     }
@@ -177,15 +222,26 @@ service cloud.firestore {
     // ===============================================================
 
     function isValidGroup(data) {
-      return hasOnlyAllowedFields(['name', 'ownerUid', 'isPersonal', 'isMultiFamily', 'createdAt', 'memberEmails', 'activityViewerEmails']) &&
+      return hasOnlyAllowedFields(['name', 'ownerUid', 'ownerEmail', 'memberCount', 'isPersonal', 'isMultiFamily', 'createdAt', 'memberEmails', 'pendingInviteEmails', 'declinedInviteEmails', 'activityViewerEmails']) &&
         hasRequiredFields(['name', 'ownerUid', 'isPersonal', 'createdAt', 'memberEmails']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        (!('ownerEmail' in data) || data.ownerEmail == null || isValidEmail(data.ownerEmail)) &&
+        (!('memberCount' in data) || data.memberCount == null ||
+          (data.memberCount is int && data.memberCount >= 0 && data.memberCount <= 500)) &&
         data.isPersonal is bool &&
         (!('isMultiFamily' in data) || data.isMultiFamily == null || data.isMultiFamily is bool) &&
         data.createdAt is timestamp &&
         data.memberEmails is list && data.memberEmails.size() <= 100 &&
         (data.isPersonal == false || data.memberEmails.size() == 0) &&
+        (!('pendingInviteEmails' in data) || data.pendingInviteEmails == null ||
+          (data.pendingInviteEmails is list &&
+            data.pendingInviteEmails.size() <= 100 &&
+            (data.isPersonal == false || data.pendingInviteEmails.size() == 0))) &&
+        (!('declinedInviteEmails' in data) || data.declinedInviteEmails == null ||
+          (data.declinedInviteEmails is list &&
+            data.declinedInviteEmails.size() <= 100 &&
+            (data.isPersonal == false || data.declinedInviteEmails.size() == 0))) &&
         (!('activityViewerEmails' in data) || data.activityViewerEmails == null ||
           (data.activityViewerEmails is list &&
             data.activityViewerEmails.size() <= 100 &&
@@ -341,21 +397,56 @@ service cloud.firestore {
         isValidUserProfile(request.resource.data) &&
         request.resource.data.updatedAt == request.time;
       allow delete: if false;
+
+      // Owner-only FCM device tokens for push notifications
+      match /fcmTokens/{tokenId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+          hasOnlyAllowedFields(['token', 'platform', 'updatedAt']) &&
+          hasRequiredFields(['token', 'platform', 'updatedAt']) &&
+          request.resource.data.token is string &&
+          request.resource.data.token.size() >= 1 &&
+          request.resource.data.token.size() <= 4096 &&
+          request.resource.data.platform == 'android' &&
+          request.resource.data.updatedAt == request.time;
+      }
+
+      // In-app notification inbox (Spark-plan friendly: any verified user can send, only owner can read/manage)
+      match /notifications/{notifId} {
+        allow read, delete: if isOwner(userId);
+        allow create: if isVerifiedUser() &&
+          hasOnlyAllowedFields(['type', 'title', 'body', 'groupId', 'groupName', 'expenseId', 'splitId', 'createdByUid', 'isRead', 'createdAt']) &&
+          hasRequiredFields(['type', 'title', 'body', 'createdByUid', 'isRead', 'createdAt']) &&
+          request.resource.data.createdByUid == request.auth.uid &&
+          request.resource.data.type is string && request.resource.data.type.size() <= 40 &&
+          request.resource.data.title is string && request.resource.data.title.size() <= 120 &&
+          request.resource.data.body is string && request.resource.data.body.size() <= 300 &&
+          request.resource.data.isRead == false &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']) &&
+          request.resource.data.isRead is bool;
+      }
     }
 
     match /groups/{groupId} {
       // Allow checking existence of the user's own personal group doc before first create.
       allow get: if isVerifiedUser() && (
         (resource == null && groupId == 'personal_' + request.auth.uid) ||
-        (resource != null && isGroupMemberData(resource.data))
+        (resource != null && (
+          isGroupMemberData(resource.data) ||
+          isPendingInviteeData(resource.data)
+        ))
       );
 
       // Split list rules so Firestore can prove each query matches its own constraint.
-      // Personal groups always enforce memberEmails.size() == 0, so the second rule only matches shared groups.
+      // Personal groups always enforce memberEmails.size() == 0, so the second/third rules only match shared groups.
       allow list: if isVerifiedUser() &&
         resource.data.ownerUid == request.auth.uid;
       allow list: if hasVerifiedEmail() &&
         request.auth.token.email.lower() in resource.data.memberEmails;
+      allow list: if hasVerifiedEmail() &&
+        request.auth.token.email.lower() in resource.data.pendingInviteEmails;
 
       allow create: if isVerifiedUser() &&
         uidUnchanged() &&
@@ -372,10 +463,12 @@ service cloud.firestore {
               (hasVerifiedEmail() && request.resource.data.memberEmails == [request.auth.token.email.lower()])))
         );
 
-      allow update: if isGroupOwnerData(resource.data) &&
+      allow update: if (isGroupOwnerData(resource.data) &&
         uidNotModified() &&
         areImmutableFieldsUnchanged(['ownerUid', 'isPersonal', 'createdAt']) &&
-        isValidGroup(request.resource.data);
+        isValidGroup(request.resource.data)) ||
+        (isAcceptingOrDecliningOwnInvite() &&
+          isValidGroup(request.resource.data));
 
       allow delete: if isGroupOwnerData(resource.data) &&
         resource.data.isPersonal == false;

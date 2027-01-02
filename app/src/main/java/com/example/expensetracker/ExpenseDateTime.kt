@@ -1,8 +1,10 @@
 package com.example.expensetracker
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.DialogInterface
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -208,10 +210,11 @@ internal object ExpenseDateTime {
         )
         dialog.datePicker.maxDate = endOfTodayMillis()
         dialog.show()
+        stylePickerDialogButtons(dialog)
     }
 
     private fun showTimePicker(activity: Activity, target: Calendar, onPicked: () -> Unit) {
-        TimePickerDialog(
+        val dialog = TimePickerDialog(
             activity,
             { _, hourOfDay, minute ->
                 target.set(Calendar.HOUR_OF_DAY, hourOfDay)
@@ -223,7 +226,20 @@ internal object ExpenseDateTime {
             target.get(Calendar.HOUR_OF_DAY),
             target.get(Calendar.MINUTE),
             DateFormat.is24HourFormat(activity)
-        ).show()
+        )
+        dialog.show()
+        stylePickerDialogButtons(dialog)
+    }
+
+    internal fun stylePickerDialogButtons(dialog: AlertDialog) {
+        val palette = AppTheme.current
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.apply {
+            setTextColor(palette.primaryText)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE)?.apply {
+            setTextColor(palette.muted)
+        }
     }
 
     private fun endOfTodayMillis(): Long = Calendar.getInstance().apply {

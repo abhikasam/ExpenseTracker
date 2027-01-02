@@ -36,6 +36,7 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -78,7 +79,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var greetingText: TextView
     private lateinit var profileAvatarText: TextView
     private lateinit var profileAvatarImage: ImageView
-    private lateinit var refreshButton: ImageView
+    private lateinit var notificationButton: FrameLayout
+    private lateinit var notificationBadge: TextView
     private lateinit var heroEyebrowText: TextView
     private lateinit var heroAmountText: TextView
     private lateinit var heroSubtext: TextView
@@ -108,6 +110,16 @@ class MainActivity : AppCompatActivity() {
     private val namePromptPrefs by lazy { getSharedPreferences("expense_tracker_prefs", MODE_PRIVATE) }
 
     private var allGroups: List<ExpenseGroup> = emptyList()
+    private var pendingInvitations: List<ExpenseGroup> = emptyList()
+    private var notifications: List<AppNotification> = emptyList()
+    private var openInvitationsWhenLoaded = false
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            PushNotificationManager.syncToken(this)
+        }
+    }
     private var hasLoadedGroups = false
     private var isLoadingGroups = false
     private var lastLoadError: Throwable? = null
@@ -177,6 +189,7 @@ class MainActivity : AppCompatActivity() {
         const val ICON_CHEVRON_RIGHT = "M9,6L15,12L9,18"
         const val ICON_REFRESH = "M20,11A8,8 0 1,0 18.2,17M20,6V11H15"
         const val ICON_SORT = "M4,7H14M4,12H11M4,17H8M18,6V18M15,15L18,18L21,15"
+        const val ICON_BELL = "M18,8A6,6 0 0,0 6,8C6,15 3,17 3,17H21S18,15 18,8ZM13.73,21A2,2 0 0,1 10.27,21"
         const val ICON_WALLET = "M4,7A2,2 0 0,1 6,5H18A2,2 0 0,1 20,7V17A2,2 0 0,1 18,19H6A2,2 0 0,1 4,17ZM15,12A1,1 0 1,0 15.01,12"
         const val ICON_ALERT = "M12,4L21,19H3ZM12,10V14M12,16.8H12.01"
     }
@@ -186,11 +199,19 @@ class MainActivity : AppCompatActivity() {
         if (!requireVerifiedSession()) return
         themePalette = AppTheme.load(this)
         repository = FirestoreExpenseRepository(this)
+        openInvitationsWhenLoaded = intent.getBooleanExtra(PushNotificationManager.EXTRA_OPEN_INVITATIONS, false)
         AppTheme.applySystemBars(this, themePalette)
         createScreen()
         renderLoadingState()
         val currentUser = FirebaseAuth.getInstance().currentUser
         if (currentUser != null) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                !PushNotificationManager.hasNotificationPermission(this)
+            ) {
+                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                PushNotificationManager.syncToken(this)
+            }
             currentUser.displayName?.trim()?.takeIf { it.isNotBlank() }?.let { name ->
                 repository.upsertUserProfile(currentUser.uid, name)
             }
@@ -232,6 +253,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun signOut() {
+        PushNotificationManager.clearTokenForSignOut(this, FirebaseAuth.getInstance().currentUser?.uid)
         FirebaseAuth.getInstance().signOut()
         startActivity(Intent(this, AuthActivity::class.java))
         finish()
@@ -530,21 +552,54 @@ class MainActivity : AppCompatActivity() {
         )
         header.addView(titleStack, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        refreshButton = ImageView(this).apply {
-            contentDescription = "Refresh groups"
+        val bellIcon = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            setImageDrawable(ExpenseSubcategories.iconDrawable(ICON_REFRESH, muted))
+            setImageDrawable(ExpenseSubcategories.iconDrawable(ICON_BELL, ink))
+        }
+        notificationBadge = TextView(this).apply {
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minWidth = dp(17)
+            setPadding(dp(4), 0, dp(4), 0)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(9).toFloat()
+                setColor(Color.rgb(210, 56, 66))
+                setStroke(dp(1), canvas)
+            }
+            visibility = View.GONE
+        }
+        notificationButton = FrameLayout(this).apply {
+            contentDescription = "Notifications"
             background = rippleOval(surface, line, primaryRipple(24))
             elevation = dp(1).toFloat()
             isClickable = true
             isFocusable = true
-            setOnClickListener {
-                refreshGroups(showSkeletonIfEmpty = false, userInitiated = true)
-            }
+            addView(
+                bellIcon,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            addView(
+                notificationBadge,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(17),
+                    Gravity.TOP or Gravity.END
+                ).apply {
+                    topMargin = dp(-2)
+                    marginEnd = dp(-2)
+                }
+            )
+            setOnClickListener { showNotificationsDialog() }
         }
         header.addView(
-            refreshButton,
+            notificationButton,
             LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) }
         )
 
@@ -618,6 +673,15 @@ class MainActivity : AppCompatActivity() {
             }
             menu.add("Edit my name").setOnMenuItemClickListener {
                 showEditDisplayNameDialog(isOnboarding = false)
+                true
+            }
+            val inviteLabel = if (pendingInvitations.isNotEmpty()) {
+                "Invitations (${pendingInvitations.size})"
+            } else {
+                "Invitations"
+            }
+            menu.add(inviteLabel).setOnMenuItemClickListener {
+                showInvitationsDialog()
                 true
             }
             menu.add("Theme (${themePalette.name})").setOnMenuItemClickListener {
@@ -926,6 +990,31 @@ class MainActivity : AppCompatActivity() {
             renderLoadingState()
         }
         val monthPrefix = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+        repository.getNotifications(currentUser.uid) { notifResult ->
+            if (isFinishing || isDestroyed) return@getNotifications
+            notifResult.onSuccess { list ->
+                notifications = list
+                updateNotificationBadge()
+            }.onFailure { err ->
+                Log.w("MainActivity", "Could not load notifications", err)
+            }
+        }
+        repository.getPendingInvitations(currentUser.email) { inviteResult ->
+            if (isFinishing || isDestroyed) return@getPendingInvitations
+            inviteResult.onSuccess { invites ->
+                pendingInvitations = invites
+                updateNotificationBadge()
+                if (hasLoadedGroups) {
+                    renderGroupList()
+                }
+                if (openInvitationsWhenLoaded) {
+                    openInvitationsWhenLoaded = false
+                    showInvitationsDialog()
+                }
+            }.onFailure { err ->
+                Log.w("MainActivity", "Could not load pending invitations", err)
+            }
+        }
         repository.getGroups(monthPrefix, currentUser.uid, currentUser.email) { result ->
             if (isFinishing || isDestroyed) return@getGroups
             isLoadingGroups = false
@@ -957,16 +1046,321 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setRefreshButtonBusy(busy: Boolean) {
-        if (!::refreshButton.isInitialized) return
-        refreshButton.isEnabled = !busy
-        refreshButton.animate().cancel()
-        if (busy) {
-            refreshButton.alpha = 0.55f
-            refreshButton.animate().rotationBy(360f).setDuration(650L).start()
+        if (!::notificationButton.isInitialized) return
+        notificationButton.alpha = if (busy) 0.72f else 1f
+    }
+
+    private fun updateNotificationBadge() {
+        if (!::notificationBadge.isInitialized) return
+        val unread = notifications.count { !it.isRead } + pendingInvitations.size
+        if (unread > 0) {
+            notificationBadge.text = if (unread > 9) "9+" else "$unread"
+            notificationBadge.visibility = View.VISIBLE
         } else {
-            refreshButton.alpha = 1f
-            refreshButton.rotation = 0f
+            notificationBadge.visibility = View.GONE
         }
+    }
+
+    private fun formatRelativeTime(millis: Long): String {
+        if (millis <= 0L) return ""
+        val diffSec = ((System.currentTimeMillis() - millis) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60 -> "Just now"
+            diffSec < 3600 -> "${diffSec / 60}m ago"
+            diffSec < 86400 -> "${diffSec / 3600}h ago"
+            diffSec < 7 * 86400 -> "${diffSec / 86400}d ago"
+            else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(millis))
+        }
+    }
+
+    private fun showNotificationsDialog() {
+        val currentUser = FirebaseAuth.getInstance().currentUser ?: return
+        lateinit var dialog: AlertDialog
+
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val markAllBtn = TextView(this).apply {
+            text = "Mark read"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(accent)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            background = rounded(forestLight, 10, themePalette.primaryBorder)
+            isClickable = true
+            isFocusable = true
+        }
+        val clearBtn = TextView(this).apply {
+            text = "Clear"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(errorInk)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            background = rounded(errorBg, 10, errorBorder)
+            isClickable = true
+            isFocusable = true
+        }
+
+        fun rebuildList() {
+            listBox.removeAllViews()
+            val unreadIds = notifications.filter { !it.isRead }.map { it.id }
+            markAllBtn.visibility = if (unreadIds.isNotEmpty()) View.VISIBLE else View.GONE
+            clearBtn.visibility = if (notifications.isNotEmpty()) View.VISIBLE else View.GONE
+
+            if (pendingInvitations.isEmpty() && notifications.isEmpty()) {
+                listBox.addView(
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        setPadding(dp(16), dp(26), dp(16), dp(26))
+                        background = rounded(canvas, 14, line)
+                        addView(label("No notifications yet", 14f, ink, true))
+                        addView(
+                            label(
+                                "Group invites, responses, and expense updates will appear here.",
+                                12f,
+                                muted,
+                                false
+                            ).apply {
+                                gravity = Gravity.CENTER
+                                setPadding(0, dp(4), 0, 0)
+                            }
+                        )
+                    }
+                )
+                return
+            }
+
+            // Pending invitations pinned at top
+            pendingInvitations.forEach { invite ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(11), dp(12), dp(11))
+                    background = rounded(forestLight, 14, themePalette.primaryBorder)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        dialog.dismiss()
+                        showInvitationsDialog()
+                    }
+                    addView(
+                        ImageView(this@MainActivity).apply {
+                            setImageDrawable(
+                                ExpenseSubcategories.iconDrawable(
+                                    "M4,6H20A1,1 0 0,1 21,7V17A1,1 0 0,1 20,18H4A1,1 0 0,1 3,17V7A1,1 0 0,1 4,6ZM3,7L12,13L21,7",
+                                    accent
+                                )
+                            )
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            setPadding(dp(8), dp(8), dp(8), dp(8))
+                            background = rounded(surface, 10, themePalette.primaryBorder)
+                        },
+                        LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) }
+                    )
+                    val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                    col.addView(label("Group invitation · ${invite.name}", 13f, accent, true))
+                    val inviterText = if (!invite.ownerEmail.isNullOrBlank()) {
+                        "From ${invite.ownerEmail} · Tap to review"
+                    } else {
+                        "Tap to accept or decline"
+                    }
+                    col.addView(
+                        label(inviterText, 11.5f, muted, false).apply {
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                    addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(
+                        View(this@MainActivity).apply {
+                            background = GradientDrawable().apply {
+                                shape = GradientDrawable.OVAL
+                                setColor(Color.rgb(210, 56, 66))
+                            }
+                        },
+                        LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginStart = dp(8) }
+                    )
+                }
+                listBox.addView(row, margins(bottom = 8))
+            }
+
+            // Stored notifications newest first
+            notifications.forEachIndexed { idx, notif ->
+                val isInviteDeclined = notif.title.contains("declined", ignoreCase = true)
+                val isInviteAccepted = notif.title.contains("accepted", ignoreCase = true)
+                val iconSpec = when {
+                    isInviteDeclined -> Triple("M6,6L18,18M18,6L6,18", errorInk, errorBg)
+                    isInviteAccepted -> Triple("M5,13L9.5,17.5L19,7", accent, forestLight)
+                    notif.title.contains("edited", ignoreCase = true) -> Triple(
+                        "M16.5,3.5A2.12,2.12 0 0,1 19.5,6.5L7,19L3,20L4,16ZM15,5L19,9",
+                        themePalette.amberText,
+                        themePalette.amberBg
+                    )
+                    else -> Triple(ICON_WALLET, accent, forestLight)
+                }
+                val (iconPath, iconFg, iconBg) = iconSpec
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(
+                        if (!notif.isRead) forestLight else canvas,
+                        14,
+                        if (!notif.isRead) themePalette.primaryBorder else line
+                    )
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        if (!notif.isRead) {
+                            repository.markNotificationRead(currentUser.uid, notif.id)
+                            notifications = notifications.map {
+                                if (it.id == notif.id) it.copy(isRead = true) else it
+                            }
+                            updateNotificationBadge()
+                            rebuildList()
+                        }
+                        if (notif.groupId.isNotBlank()) {
+                            dialog.dismiss()
+                            if (notif.type == "expense" && (notif.expenseId.isNotBlank() || notif.splitId.isNotBlank())) {
+                                startActivity(
+                                    Intent(this@MainActivity, ExpenseDetailsActivity::class.java).apply {
+                                        putExtra(ExpenseDetailsActivity.EXTRA_GROUP_ID, notif.groupId)
+                                        putExtra(ExpenseDetailsActivity.EXTRA_GROUP_NAME, notif.groupName)
+                                        if (notif.splitId.isNotBlank()) {
+                                            putExtra(ExpenseDetailsActivity.EXTRA_SPLIT_ID, notif.splitId)
+                                        } else {
+                                            putExtra(ExpenseDetailsActivity.EXTRA_EXPENSE_ID, notif.expenseId)
+                                        }
+                                    }
+                                )
+                            } else {
+                                startActivity(
+                                    Intent(this@MainActivity, GroupExpensesActivity::class.java)
+                                        .putExtra(GroupExpensesActivity.EXTRA_GROUP_ID, notif.groupId)
+                                )
+                            }
+                        }
+                    }
+                    addView(
+                        ImageView(this@MainActivity).apply {
+                            setImageDrawable(ExpenseSubcategories.iconDrawable(iconPath, iconFg))
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            setPadding(dp(8), dp(8), dp(8), dp(8))
+                            background = rounded(iconBg, 10)
+                        },
+                        LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) }
+                    )
+                    val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                    val topLine = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    topLine.addView(
+                        label(notif.title, 13f, ink, !notif.isRead).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = dp(6)
+                        }
+                    )
+                    topLine.addView(label(formatRelativeTime(notif.createdAtMillis), 10.5f, muted, false))
+                    col.addView(topLine)
+                    col.addView(
+                        label(notif.body, 11.5f, muted, false).apply {
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                            setPadding(0, dp(2), 0, 0)
+                        }
+                    )
+                    addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                }
+                listBox.addView(row, margins(bottom = if (idx == notifications.lastIndex) 0 else 8))
+            }
+        }
+
+        markAllBtn.setOnClickListener {
+            val unreadIds = notifications.filter { !it.isRead }.map { it.id }
+            repository.markAllNotificationsRead(currentUser.uid, unreadIds) { res ->
+                if (isFinishing || isDestroyed) return@markAllNotificationsRead
+                res.onSuccess {
+                    notifications = notifications.map { it.copy(isRead = true) }
+                    updateNotificationBadge()
+                    rebuildList()
+                }
+            }
+        }
+        clearBtn.setOnClickListener {
+            val allIds = notifications.map { it.id }
+            repository.clearAllNotifications(currentUser.uid, allIds) { res ->
+                if (isFinishing || isDestroyed) return@clearAllNotifications
+                res.onSuccess {
+                    notifications = emptyList()
+                    updateNotificationBadge()
+                    rebuildList()
+                }
+            }
+        }
+        rebuildList()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(14))
+            background = rounded(surface, 22, line)
+            val headerRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(
+                    label("Notifications", 19f, ink, true),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                addView(
+                    markAllBtn,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(6)
+                    }
+                )
+                addView(clearBtn)
+            }
+            addView(headerRow, margins(bottom = 14))
+            val scroll = ScrollView(this@MainActivity).apply {
+                isVerticalScrollBarEnabled = false
+                addView(listBox)
+            }
+            addView(
+                scroll,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (resources.displayMetrics.heightPixels * 0.56f).toInt().coerceAtMost(dp(440))
+                )
+            )
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = "Close"
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(muted)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(16), dp(12), dp(16), dp(4))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { dialog.dismiss() }
+                },
+                margins(top = 6)
+            )
+        }
+        val outer = FrameLayout(this).apply {
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        dialog = AlertDialog.Builder(this).setView(outer).create()
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
     }
 
     private fun ensureActiveFilterStillValid() {
@@ -1251,6 +1645,297 @@ class MainActivity : AppCompatActivity() {
         groupList.addView(card, matchWrap())
     }
 
+    private fun buildInvitationsBanner(): LinearLayout {
+        val count = pendingInvitations.size
+        val title = if (count == 1) "1 pending invitation" else "$count pending invitations"
+        val previewNames = pendingInvitations.take(2).joinToString(", ") { it.name }
+        val extra = if (count > 2) " +${count - 2} more" else ""
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(13), dp(14), dp(13))
+            background = rippleRounded(
+                forestLight,
+                18,
+                themePalette.primaryBorder,
+                primaryRipple(28)
+            )
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showInvitationsDialog() }
+            addView(
+                ImageView(this@MainActivity).apply {
+                    setImageDrawable(
+                        ExpenseSubcategories.iconDrawable(
+                            "M4,6H20A1,1 0 0,1 21,7V17A1,1 0 0,1 20,18H4A1,1 0 0,1 3,17V7A1,1 0 0,1 4,6ZM3,7L12,13L21,7",
+                            accent
+                        )
+                    )
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(9), dp(9), dp(9), dp(9))
+                    background = rounded(surface, 12, themePalette.primaryBorder)
+                },
+                LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) }
+            )
+            val textCol = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            textCol.addView(label(title, 14f, accent, true))
+            textCol.addView(
+                label("$previewNames$extra", 12f, muted, false).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(1), 0, 0)
+                }
+            )
+            addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = "Review"
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    background = rounded(forest, 12)
+                }
+            )
+        }
+    }
+
+    private fun showInvitationsDialog() {
+        val currentUser = FirebaseAuth.getInstance().currentUser
+        val userEmail = currentUser?.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        lateinit var dialog: AlertDialog
+
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun rebuildInviteRows() {
+            listBox.removeAllViews()
+            if (pendingInvitations.isEmpty()) {
+                listBox.addView(
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        setPadding(dp(16), dp(22), dp(16), dp(22))
+                        background = rounded(canvas, 14, line)
+                        addView(label("No pending invitations", 14f, ink, true))
+                        addView(
+                            label("You'll see new group invites here before joining.", 12f, muted, false).apply {
+                                gravity = Gravity.CENTER
+                                setPadding(0, dp(4), 0, 0)
+                            }
+                        )
+                    }
+                )
+                return
+            }
+
+            pendingInvitations.forEachIndexed { idx, invite ->
+                val itemCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(13), dp(12), dp(13), dp(12))
+                    background = rounded(canvas, 15, line)
+                }
+                val topRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val badge = if (invite.isMultiFamily) {
+                    ImageView(this).apply {
+                        setImageDrawable(ExpenseSubcategories.iconDrawable(ICON_LEDGER, accent))
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(dp(9), dp(9), dp(9), dp(9))
+                        background = rounded(forestLight, 11)
+                    }
+                } else {
+                    TextView(this).apply {
+                        text = invite.name.trim().take(2).uppercase(Locale.getDefault()).ifBlank { "G" }
+                        textSize = 13f
+                        typeface = Typeface.DEFAULT_BOLD
+                        gravity = Gravity.CENTER
+                        setTextColor(accent)
+                        background = rounded(forestLight, 11)
+                    }
+                }
+                topRow.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(10) })
+                val metaCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                metaCol.addView(
+                    label(invite.name, 14.5f, ink, true).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
+                )
+                val metaParts = mutableListOf<String>()
+                metaParts += if (invite.isMultiFamily) "Ledger group" else "Shared group"
+                if (invite.memberCount > 0) {
+                    metaParts += pluralize(invite.memberCount, "member")
+                }
+                metaCol.addView(
+                    label(metaParts.joinToString(" · "), 11.5f, muted, false)
+                )
+                if (!invite.ownerEmail.isNullOrBlank()) {
+                    metaCol.addView(
+                        label("Invited by ${invite.ownerEmail}", 11f, accent, false).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            setPadding(0, dp(1), 0, 0)
+                        }
+                    )
+                }
+                topRow.addView(metaCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                itemCard.addView(topRow)
+
+                val btnRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                lateinit var declineBtn: TextView
+                lateinit var acceptBtn: TextView
+
+                declineBtn = TextView(this).apply {
+                    text = "Decline"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(errorInk)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(9), dp(12), dp(9))
+                    background = rounded(errorBg, 11, errorBorder)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        if (userEmail.isBlank()) return@setOnClickListener
+                        declineBtn.isEnabled = false
+                        acceptBtn.isEnabled = false
+                        repository.declineInvitation(invite.id, userEmail) { res ->
+                            if (isFinishing || isDestroyed) return@declineInvitation
+                            res.onSuccess {
+                                pendingInvitations = pendingInvitations.filter { it.id != invite.id }
+                                if (invite.ownerUid.isNotBlank()) {
+                                    repository.sendInAppNotification(
+                                        recipientUids = listOf(invite.ownerUid),
+                                        type = "invite_response",
+                                        title = "Invitation declined",
+                                        body = "$userEmail declined your invite to ${invite.name}",
+                                        groupId = invite.id,
+                                        groupName = invite.name
+                                    )
+                                }
+                                updateNotificationBadge()
+                                Toast.makeText(this@MainActivity, "Invitation declined", Toast.LENGTH_SHORT).show()
+                                rebuildInviteRows()
+                                renderGroupList()
+                            }.onFailure { err ->
+                                declineBtn.isEnabled = true
+                                acceptBtn.isEnabled = true
+                                Log.w("MainActivity", "Decline invite failed", err)
+                                Toast.makeText(this@MainActivity, "Couldn't decline invitation.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                acceptBtn = TextView(this).apply {
+                    text = "Accept"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(9), dp(12), dp(9))
+                    background = rounded(forest, 11)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        if (userEmail.isBlank()) return@setOnClickListener
+                        declineBtn.isEnabled = false
+                        acceptBtn.isEnabled = false
+                        repository.acceptInvitation(invite.id, userEmail) { res ->
+                            if (isFinishing || isDestroyed) return@acceptInvitation
+                            res.onSuccess {
+                                pendingInvitations = pendingInvitations.filter { it.id != invite.id }
+                                if (invite.ownerUid.isNotBlank()) {
+                                    repository.sendInAppNotification(
+                                        recipientUids = listOf(invite.ownerUid),
+                                        type = "invite_response",
+                                        title = "Invitation accepted",
+                                        body = "$userEmail joined ${invite.name}",
+                                        groupId = invite.id,
+                                        groupName = invite.name
+                                    )
+                                }
+                                updateNotificationBadge()
+                                Toast.makeText(this@MainActivity, "Joined ${invite.name}", Toast.LENGTH_SHORT).show()
+                                rebuildInviteRows()
+                                refreshGroups(showSkeletonIfEmpty = false)
+                            }.onFailure { err ->
+                                declineBtn.isEnabled = true
+                                acceptBtn.isEnabled = true
+                                Log.w("MainActivity", "Accept invite failed", err)
+                                Toast.makeText(this@MainActivity, "Couldn't accept invitation.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                btnRow.addView(declineBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                })
+                btnRow.addView(acceptBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                itemCard.addView(btnRow, margins(top = 10))
+                listBox.addView(itemCard, margins(bottom = if (idx == pendingInvitations.lastIndex) 0 else 10))
+            }
+        }
+        rebuildInviteRows()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            background = rounded(surface, 22, line)
+            addView(label("Group invitations", 19f, ink, true))
+            addView(
+                label("Accept an invitation to join and view its expenses.", 12.5f, muted, false).apply {
+                    setPadding(0, dp(3), 0, dp(14))
+                }
+            )
+            val scroll = ScrollView(this@MainActivity).apply {
+                isVerticalScrollBarEnabled = false
+                addView(listBox)
+            }
+            addView(
+                scroll,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = "Close"
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(muted)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(16), dp(12), dp(16), dp(6))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { dialog.dismiss() }
+                },
+                margins(top = 6)
+            )
+        }
+
+        val outer = FrameLayout(this).apply {
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setView(outer)
+            .create()
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+    }
+
     private fun renderErrorState() {
         groupList.removeAllViews()
         val failed = LinearLayout(this).apply {
@@ -1300,6 +1985,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderGroupList() {
         groupList.removeAllViews()
+        if (pendingInvitations.isNotEmpty()) {
+            groupList.addView(buildInvitationsBanner(), margins(bottom = 16))
+        }
         if (allGroups.isEmpty()) {
             renderEmptyState()
             return
@@ -1332,7 +2020,7 @@ class MainActivity : AppCompatActivity() {
                 groupList.addView(groupRow(group), margins(bottom = 10))
             }
             groupList.addView(
-                sectionHeader("SHARED GROUPS", sharedGroups.size, sharedGroups.size >= 2),
+                sectionHeader("GROUPS", sharedGroups.size, sharedGroups.size >= 2),
                 margins(top = 12, bottom = 10)
             )
             sharedGroups.forEach { group ->

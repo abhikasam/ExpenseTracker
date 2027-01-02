@@ -1653,10 +1653,11 @@ class AddExpenseActivity : AppCompatActivity() {
 
                     // Hidden CheckBox preserves existing split math/selection maps untouched.
                     val check = CheckBox(this).apply {
+                        val anyIncluded = membersList.any { it.includeInFamilySplit }
                         isChecked = if (hasExistingShares) {
                             (existingSplitSharesByMember[member.id] ?: 0.0) > 0.0
                         } else {
-                            true
+                            !anyIncluded || member.includeInFamilySplit
                         }
                         setOnCheckedChangeListener { _, checked ->
                             if (!suppressWatcher) {

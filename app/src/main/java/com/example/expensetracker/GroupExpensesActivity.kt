@@ -205,6 +205,18 @@ class GroupExpensesActivity : AppCompatActivity() {
                 isPersonalGroup = selectedGroup.isPersonal
                 canDeleteGroup = !selectedGroup.isPersonal && selectedGroup.ownerUid == currentUser.uid
                 canViewActivity = ExpenseRowUi.canViewActivity(selectedGroup)
+                if (canDeleteGroup) {
+                    val ownerEmailNow = currentUser.email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+                    val needsOwnerEmail = ownerEmailNow != null && selectedGroup.ownerEmail.isNullOrBlank()
+                    val needsMemberCount = selectedGroup.memberCount != details.members.size
+                    if (needsOwnerEmail || needsMemberCount) {
+                        repository.syncGroupInviteMetadata(
+                            groupId = selectedGroup.id,
+                            ownerEmail = if (needsOwnerEmail) ownerEmailNow else null,
+                            memberCount = details.members.size
+                        )
+                    }
+                }
                 families = details.families
                 if (!screenCreated) {
                     createScreen()
@@ -938,7 +950,7 @@ class GroupExpensesActivity : AppCompatActivity() {
             if (totalSlots == 0) return grid
 
             val hasAnyTag = if (showBalancePill) {
-                memberList.any { abs(splitNetByMember[it.id] ?: 0.0) > 0.009 }
+                memberList.any { !it.includeInFamilySplit || abs(splitNetByMember[it.id] ?: 0.0) > 0.009 }
             } else {
                 memberList.any { !it.includeInFamilySplit }
             }
@@ -1018,7 +1030,13 @@ class GroupExpensesActivity : AppCompatActivity() {
                                     setPadding(0, dp(1), 0, 0)
                                 }
                             )
-                            if (showBalancePill) {
+                            if (!member.includeInFamilySplit && (!showBalancePill || abs(splitNetByMember[member.id] ?: 0.0) <= 0.009)) {
+                                infoCol.addView(
+                                    label("Excluded", 9.5f, muted, false).apply {
+                                        maxLines = 1
+                                    }
+                                )
+                            } else if (showBalancePill) {
                                 val net = splitNetByMember[member.id] ?: 0.0
                                 if (net < -0.009) {
                                     infoCol.addView(
@@ -1035,12 +1053,6 @@ class GroupExpensesActivity : AppCompatActivity() {
                                         }
                                     )
                                 }
-                            } else if (!member.includeInFamilySplit) {
-                                infoCol.addView(
-                                    label("Excluded", 9.5f, muted, false).apply {
-                                        maxLines = 1
-                                    }
-                                )
                             }
                             tile.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                             row.addView(tile, lp)
@@ -1872,10 +1884,8 @@ class GroupExpensesActivity : AppCompatActivity() {
             )
             addView(nameFieldView, margins(bottom = 12))
             addView(phoneFieldView, margins(bottom = 12))
-            addView(emailFieldView, margins(bottom = if (isMultiFamilyGroup) 14 else 20))
-            if (isMultiFamilyGroup) {
-                addView(includeCard, margins(bottom = 20))
-            }
+            addView(emailFieldView, margins(bottom = 14))
+            addView(includeCard, margins(bottom = 20))
         }
         val (actionsRow, addButton) = buildDialogActions(
             primaryText = if (!preselectedFamilyName.isNullOrBlank()) "Add member" else "Add person",
@@ -1903,8 +1913,10 @@ class GroupExpensesActivity : AppCompatActivity() {
             val isOwnEmail = email.isNotBlank() &&
                 currentUser?.email?.trim()?.equals(email, ignoreCase = true) == true &&
                 currentGroup?.ownerUid == currentUser.uid
-            val emailOnGroup = email.isNotBlank() && currentGroup?.memberEmails
-                ?.any { it.trim().equals(normalizedEmail, ignoreCase = true) == true } == true
+            val emailOnGroup = email.isNotBlank() && (
+                currentGroup?.memberEmails?.any { it.trim().equals(normalizedEmail, ignoreCase = true) } == true ||
+                    currentGroup?.pendingInviteEmails?.any { it.trim().equals(normalizedEmail, ignoreCase = true) } == true
+                )
 
             when {
                 name.isBlank() -> {
@@ -1932,7 +1944,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                         familyId = preselectedFamilyId,
                         family = preselectedFamilyName,
                         splitRatio = 1.0,
-                        includeInFamilySplit = if (isMultiFamilyGroup) isIncludeChecked() else true
+                        includeInFamilySplit = isIncludeChecked()
                     ) { result ->
                         if (isFinishing || isDestroyed) return@addMember
                         result.onSuccess {
@@ -2057,16 +2069,124 @@ class GroupExpensesActivity : AppCompatActivity() {
                     else "Update contact details or split settings.",
                     12.5f, muted, false
                 ),
-                margins(top = 4, bottom = 16)
+                margins(top = 4, bottom = 14)
             )
-            addView(nameFieldView, margins(bottom = if (isSelf && !isMultiFamilyGroup) 20 else 12))
+            val memberEmailLower = member.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val isInviteDeclined = !isSelf &&
+                member.userUid == null &&
+                memberEmailLower.isNotBlank() &&
+                currentGroup?.declinedInviteEmails?.contains(memberEmailLower) == true
+            if (isInviteDeclined) {
+                val declinedBanner = LinearLayout(this@GroupExpensesActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(10), dp(10))
+                    background = rounded(oweBg, 13, oweBorder)
+                    val textCol = LinearLayout(this@GroupExpensesActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                    textCol.addView(label("Invitation declined", 12.5f, oweRed, true))
+                    textCol.addView(
+                        label("Send another invite to $memberEmailLower", 11f, muted, false).apply {
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                    addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(10)
+                    })
+                    val reinviteBtn = TextView(this@GroupExpensesActivity).apply {
+                        text = "Re-invite"
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(12), dp(8), dp(12), dp(8))
+                        val reinviteBg = if (themePalette.isDark) Color.rgb(168, 52, 60) else Color.rgb(176, 49, 57)
+                        background = rippleRounded(reinviteBg, 11, null, Color.argb(55, 255, 255, 255))
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            isEnabled = false
+                            alpha = 0.65f
+                            text = "Sending…"
+                            repository.resendInvitation(
+                                groupId = groupId,
+                                userEmail = memberEmailLower,
+                                ownerEmail = FirebaseAuth.getInstance().currentUser?.email,
+                                memberCount = members.size
+                            ) { res ->
+                                if (isFinishing || isDestroyed) return@resendInvitation
+                                res.onSuccess {
+                                    dialog.dismiss()
+                                    loadGroupDetails(false)
+                                    sendInviteEmailAfterAdd(memberEmailLower, member.name)
+                                }.onFailure { err ->
+                                    isEnabled = true
+                                    alpha = 1f
+                                    text = "Re-invite"
+                                    Log.w("GroupExpenses", "Re-invite failed", err)
+                                    Toast.makeText(
+                                        this@GroupExpensesActivity,
+                                        "Couldn't re-send invitation.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                    addView(reinviteBtn)
+                }
+                addView(declinedBanner, margins(bottom = 14))
+            } else if (!isSelf &&
+                member.userUid == null &&
+                memberEmailLower.isNotBlank() &&
+                currentGroup?.pendingInviteEmails?.contains(memberEmailLower) == true
+            ) {
+                val pendingBanner = LinearLayout(this@GroupExpensesActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(10), dp(10))
+                    background = rounded(themePalette.amberBg, 13, themePalette.amberBorder)
+                    val textCol = LinearLayout(this@GroupExpensesActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                    textCol.addView(label("Invitation pending", 12.5f, themePalette.amberText, true))
+                    textCol.addView(
+                        label("Waiting for approval from $memberEmailLower", 11f, muted, false).apply {
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                    addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(10)
+                    })
+                    val notifyBtn = TextView(this@GroupExpensesActivity).apply {
+                        text = "Notify"
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(14), dp(8), dp(14), dp(8))
+                        val notifyBg = if (themePalette.isDark) Color.rgb(184, 124, 24) else Color.rgb(178, 112, 18)
+                        background = rippleRounded(notifyBg, 11, null, Color.argb(55, 255, 255, 255))
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            dialog.dismiss()
+                            sendInviteEmailAfterAdd(memberEmailLower, member.name)
+                        }
+                    }
+                    addView(notifyBtn)
+                }
+                addView(pendingBanner, margins(bottom = 14))
+            }
+            addView(nameFieldView, margins(bottom = 12))
             if (!isSelf) {
                 addView(phoneFieldView, margins(bottom = 12))
-                addView(emailFieldView, margins(bottom = if (isMultiFamilyGroup) 14 else 20))
+                addView(emailFieldView, margins(bottom = 14))
             }
-            if (isMultiFamilyGroup) {
-                addView(includeCard, margins(bottom = 20))
-            }
+            addView(includeCard, margins(bottom = 20))
         }
         val (actionsRow, saveButton) = buildDialogActions(
             primaryText = "Save",
@@ -2111,7 +2231,7 @@ class GroupExpensesActivity : AppCompatActivity() {
                         newFamilyId = member.familyId,
                         newFamily = member.family,
                         newSplitRatio = 1.0,
-                        newIncludeInFamilySplit = if (isMultiFamilyGroup) isIncludeChecked() else member.includeInFamilySplit
+                        newIncludeInFamilySplit = isIncludeChecked()
                     ) { result ->
                         if (isFinishing || isDestroyed) return@updateMember
                         result.onSuccess {
@@ -2173,20 +2293,109 @@ class GroupExpensesActivity : AppCompatActivity() {
         fallbackReason: String? = null
     ) {
         if (isFinishing || isDestroyed) return
-        val message = buildString {
+        lateinit var dialog: AlertDialog
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(22), dp(22), dp(18))
+            background = rounded(surface, 22, line)
+            addView(
+                label("$nickname added", 19f, ink, true),
+                margins(bottom = 8)
+            )
             if (!fallbackReason.isNullOrBlank()) {
-                append(fallbackReason)
-                append("\n\n")
+                addView(
+                    LinearLayout(this@GroupExpensesActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(12), dp(9), dp(12), dp(9))
+                        background = rounded(themePalette.amberBg, 12, themePalette.amberBorder)
+                        addView(label(fallbackReason, 12f, themePalette.amberText, false))
+                    },
+                    margins(bottom = 12)
+                )
             }
-            append("$nickname will see $groupName automatically once they sign in with $email. Send them an invite?")
+            addView(
+                label(
+                    "$nickname will get an invitation to join $groupName once they sign in with $email. Send them an invite?",
+                    13.5f,
+                    muted,
+                    false
+                ).apply { setLineSpacing(dp(2).toFloat(), 1f) },
+                margins(bottom = 18)
+            )
+            addView(
+                TextView(this@GroupExpensesActivity).apply {
+                    text = "Send email"
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
+                    background = rippleRounded(green, 14, null, Color.argb(55, 255, 255, 255))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        dialog.dismiss()
+                        openInviteEmailComposer(email, nickname)
+                    }
+                },
+                margins(bottom = 8)
+            )
+            val secondaryRow = LinearLayout(this@GroupExpensesActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(
+                    TextView(this@GroupExpensesActivity).apply {
+                        text = "Share"
+                        textSize = 13.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(accent)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(14), dp(11), dp(14), dp(11))
+                        background = rippleRounded(themePalette.primaryLight, 14, themePalette.primaryBorder, primaryRipple(28))
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            dialog.dismiss()
+                            shareInviteText(email, nickname)
+                        }
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(8)
+                    }
+                )
+                addView(
+                    TextView(this@GroupExpensesActivity).apply {
+                        text = "Done"
+                        textSize = 13.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(ink)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(14), dp(11), dp(14), dp(11))
+                        background = rippleRounded(themePalette.surfaceMuted, 14, line, primaryRipple(20))
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { dialog.dismiss() }
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+            }
+            addView(secondaryRow)
         }
-        AlertDialog.Builder(this)
-            .setTitle("$nickname added")
-            .setMessage(message)
-            .setNegativeButton("Done", null)
-            .setNeutralButton("Share") { _, _ -> shareInviteText(email, nickname) }
-            .setPositiveButton("Send email") { _, _ -> openInviteEmailComposer(email, nickname) }
-            .show()
+        val outer = FrameLayout(this).apply {
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        dialog = AlertDialog.Builder(this)
+            .setView(outer)
+            .create()
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
     }
 
     private fun inviteSubject(): String = "You're invited to join $groupName"

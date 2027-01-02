@@ -6,8 +6,36 @@
         <item name="colorSecondary">@color/sage</item>
         <item name="colorSecondaryVariant">@color/sage_dark</item>
         <item name="colorOnSecondary">@color/ink</item>
+        <item name="colorAccent">#9DCDB5</item>
+        <item name="android:colorAccent">#9DCDB5</item>
+        <item name="android:alertDialogTheme">@style/ThemeOverlay.ExpenseTracker.DarkDialog</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.ExpenseTracker.DarkDialog</item>
         <item name="android:statusBarColor">#111614</item>
         <item name="android:navigationBarColor">#111614</item>
         <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="ThemeOverlay.ExpenseTracker.DarkDialog" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog_dark</item>
+        <item name="android:colorBackground">#1F2524</item>
+        <item name="colorBackgroundFloating">#1F2524</item>
+        <item name="android:textColorPrimary">#ECF0EE</item>
+        <item name="android:textColorSecondary">#A6B0AC</item>
+        <item name="colorAccent">#9DCDB5</item>
+        <item name="android:colorAccent">#9DCDB5</item>
+        <item name="android:buttonBarPositiveButtonStyle">@style/Widget.ExpenseTracker.DialogButton.Positive.Dark</item>
+        <item name="android:buttonBarNegativeButtonStyle">@style/Widget.ExpenseTracker.DialogButton.Negative.Dark</item>
+        <item name="android:buttonBarNeutralButtonStyle">@style/Widget.ExpenseTracker.DialogButton.Negative.Dark</item>
+    </style>
+
+    <style name="Widget.ExpenseTracker.DialogButton.Positive.Dark" parent="Widget.AppCompat.Button.ButtonBar.AlertDialog">
+        <item name="android:textColor">#A8E0C4</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="Widget.ExpenseTracker.DialogButton.Negative.Dark" parent="Widget.AppCompat.Button.ButtonBar.AlertDialog">
+        <item name="android:textColor">#CBD4D0</item>
+        <item name="android:textAllCaps">false</item>
     </style>
 </resources>

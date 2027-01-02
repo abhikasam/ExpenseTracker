@@ -16,7 +16,8 @@ import java.util.Date
 import java.util.Locale
 
 class FirestoreExpenseRepository(context: Context) {
-    private val db: FirebaseFirestore = FirestoreProvider.get(context.applicationContext)
+    private val appContext: Context = context.applicationContext
+    private val db: FirebaseFirestore = FirestoreProvider.get(appContext)
 
     fun upsertUserProfile(uid: String, displayName: String) {
         val trimmed = displayName.trim().take(80)
@@ -100,6 +101,8 @@ class FirestoreExpenseRepository(context: Context) {
             mapOf(
                 FIELD_GROUP_NAME to trimmedName,
                 FIELD_GROUP_OWNER_UID to ownerUid,
+                FIELD_GROUP_OWNER_EMAIL to normalizedOwnerEmail,
+                FIELD_GROUP_MEMBER_COUNT to 1,
                 FIELD_GROUP_IS_PERSONAL to false,
                 FIELD_GROUP_IS_MULTI_FAMILY to isMultiFamily,
                 FIELD_GROUP_CREATED_AT to FieldValue.serverTimestamp(),
@@ -641,11 +644,40 @@ class FirestoreExpenseRepository(context: Context) {
                         FIELD_MEMBER_CREATED_AT to FieldValue.serverTimestamp()
                     )
                 )
-                if (normalizedEmail != null) {
-                    batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayUnion(normalizedEmail))
+                val newMemberCount = (membersTask.result?.size() ?: 0) + 1
+                val ownerEmailSnapshot = FirebaseAuth.getInstance().currentUser?.email
+                    ?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+                val groupUpdates = mutableMapOf<String, Any>(
+                    FIELD_GROUP_MEMBER_COUNT to newMemberCount
+                )
+                if (ownerEmailSnapshot != null &&
+                    groupTask.result?.getString(FIELD_GROUP_OWNER_EMAIL).isNullOrBlank() &&
+                    groupTask.result?.getString(FIELD_GROUP_OWNER_UID) == FirebaseAuth.getInstance().currentUser?.uid
+                ) {
+                    groupUpdates[FIELD_GROUP_OWNER_EMAIL] = ownerEmailSnapshot
                 }
+                if (normalizedEmail != null) {
+                    groupUpdates[FIELD_GROUP_PENDING_INVITE_EMAILS] = FieldValue.arrayUnion(normalizedEmail)
+                    groupUpdates[FIELD_GROUP_DECLINED_INVITE_EMAILS] = FieldValue.arrayRemove(normalizedEmail)
+                }
+                batch.update(groupRef, groupUpdates)
+                val groupNameForPush = groupTask.result?.getString(FIELD_GROUP_NAME).orEmpty().ifBlank { "Group" }
+                val ownerEmailForPush = ownerEmailSnapshot ?: groupTask.result?.getString(FIELD_GROUP_OWNER_EMAIL).orEmpty().ifBlank { "Someone" }
                 batch.commit()
-                    .addOnSuccessListener { onComplete(Result.success(Unit)) }
+                    .addOnSuccessListener {
+                        if (normalizedEmail != null) {
+                            PushNotificationManager.sendBackgroundPush(
+                                context = appContext,
+                                recipientEmails = listOf(normalizedEmail),
+                                type = "invite",
+                                title = "Group invitation",
+                                body = "$ownerEmailForPush invited you to join $groupNameForPush",
+                                groupId = groupId,
+                                groupName = groupNameForPush
+                            )
+                        }
+                        onComplete(Result.success(Unit))
+                    }
                     .addOnFailureListener { error -> onComplete(Result.failure(error)) }
             }
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
@@ -694,9 +726,12 @@ class FirestoreExpenseRepository(context: Context) {
         )
         if (oldNormalizedEmail != null && oldNormalizedEmail != normalizedEmail) {
             batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayRemove(oldNormalizedEmail))
+            batch.update(groupRef, FIELD_GROUP_PENDING_INVITE_EMAILS, FieldValue.arrayRemove(oldNormalizedEmail))
+            batch.update(groupRef, FIELD_GROUP_DECLINED_INVITE_EMAILS, FieldValue.arrayRemove(oldNormalizedEmail))
         }
         if (normalizedEmail != null && oldNormalizedEmail != normalizedEmail) {
-            batch.update(groupRef, FIELD_GROUP_MEMBER_EMAILS, FieldValue.arrayUnion(normalizedEmail))
+            batch.update(groupRef, FIELD_GROUP_PENDING_INVITE_EMAILS, FieldValue.arrayUnion(normalizedEmail))
+            batch.update(groupRef, FIELD_GROUP_DECLINED_INVITE_EMAILS, FieldValue.arrayRemove(normalizedEmail))
         }
         batch.commit()
             .addOnSuccessListener { onComplete(Result.success(Unit)) }
@@ -714,20 +749,269 @@ class FirestoreExpenseRepository(context: Context) {
         val batch = db.batch()
         batch.delete(memberRef)
         val normalizedEmail = member.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val deleteGroupUpdates = mutableMapOf<String, Any>(
+            FIELD_GROUP_MEMBER_COUNT to FieldValue.increment(-1)
+        )
         if (normalizedEmail.isNotBlank()) {
-            batch.update(
-                groupRef,
-                mapOf(
-                    FIELD_GROUP_MEMBER_EMAILS to FieldValue.arrayRemove(normalizedEmail),
-                    FIELD_GROUP_ACTIVITY_VIEWER_EMAILS to FieldValue.arrayRemove(normalizedEmail)
-                )
-            )
+            deleteGroupUpdates[FIELD_GROUP_MEMBER_EMAILS] = FieldValue.arrayRemove(normalizedEmail)
+            deleteGroupUpdates[FIELD_GROUP_PENDING_INVITE_EMAILS] = FieldValue.arrayRemove(normalizedEmail)
+            deleteGroupUpdates[FIELD_GROUP_DECLINED_INVITE_EMAILS] = FieldValue.arrayRemove(normalizedEmail)
+            deleteGroupUpdates[FIELD_GROUP_ACTIVITY_VIEWER_EMAILS] = FieldValue.arrayRemove(normalizedEmail)
         }
+        batch.update(groupRef, deleteGroupUpdates)
         batch.commit()
             .addOnSuccessListener { onComplete(Result.success(Unit)) }
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
 
+
+    fun getPendingInvitations(
+        userEmail: String?,
+        onComplete: (Result<List<ExpenseGroup>>) -> Unit
+    ) {
+        val normalizedEmail = userEmail?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        if (normalizedEmail == null) {
+            onComplete(Result.success(emptyList()))
+            return
+        }
+        db.collection(COLLECTION_GROUPS)
+            .whereArrayContains(FIELD_GROUP_PENDING_INVITE_EMAILS, normalizedEmail)
+            .get()
+            .addOnSuccessListener { snapshot ->
+                val invites = snapshot.documents
+                    .map { doc -> doc.toExpenseGroup(expenseCount = 0, monthlyTotal = 0.0) }
+                    .filter { !it.isPersonal }
+                    .sortedByDescending { it.createdAtMillis }
+                onComplete(Result.success(invites))
+            }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun acceptInvitation(
+        groupId: String,
+        userEmail: String,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val normalizedEmail = userEmail.trim().lowercase(Locale.ROOT)
+        if (groupId.isBlank() || normalizedEmail.isBlank()) {
+            onComplete(Result.failure(IllegalArgumentException("Missing group or email.")))
+            return
+        }
+        db.collection(COLLECTION_GROUPS).document(groupId)
+            .update(
+                mapOf(
+                    FIELD_GROUP_PENDING_INVITE_EMAILS to FieldValue.arrayRemove(normalizedEmail),
+                    FIELD_GROUP_MEMBER_EMAILS to FieldValue.arrayUnion(normalizedEmail),
+                    FIELD_GROUP_DECLINED_INVITE_EMAILS to FieldValue.arrayRemove(normalizedEmail)
+                )
+            )
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun declineInvitation(
+        groupId: String,
+        userEmail: String,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val normalizedEmail = userEmail.trim().lowercase(Locale.ROOT)
+        if (groupId.isBlank() || normalizedEmail.isBlank()) {
+            onComplete(Result.failure(IllegalArgumentException("Missing group or email.")))
+            return
+        }
+        db.collection(COLLECTION_GROUPS).document(groupId)
+            .update(
+                mapOf(
+                    FIELD_GROUP_PENDING_INVITE_EMAILS to FieldValue.arrayRemove(normalizedEmail),
+                    FIELD_GROUP_DECLINED_INVITE_EMAILS to FieldValue.arrayUnion(normalizedEmail)
+                )
+            )
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun resendInvitation(
+        groupId: String,
+        userEmail: String,
+        ownerEmail: String? = null,
+        memberCount: Int? = null,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        val normalizedEmail = userEmail.trim().lowercase(Locale.ROOT)
+        if (groupId.isBlank() || normalizedEmail.isBlank()) {
+            onComplete(Result.failure(IllegalArgumentException("Missing group or email.")))
+            return
+        }
+        val updates = mutableMapOf<String, Any>(
+            FIELD_GROUP_DECLINED_INVITE_EMAILS to FieldValue.arrayRemove(normalizedEmail),
+            FIELD_GROUP_PENDING_INVITE_EMAILS to FieldValue.arrayUnion(normalizedEmail)
+        )
+        ownerEmail?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let {
+            updates[FIELD_GROUP_OWNER_EMAIL] = it
+        }
+        if (memberCount != null && memberCount >= 0) {
+            updates[FIELD_GROUP_MEMBER_COUNT] = memberCount
+        }
+        db.collection(COLLECTION_GROUPS).document(groupId)
+            .update(updates)
+            .addOnSuccessListener {
+                val inviterLabel = ownerEmail?.trim()?.takeIf { it.isNotBlank() } ?: "Someone"
+                PushNotificationManager.sendBackgroundPush(
+                    context = appContext,
+                    recipientEmails = listOf(normalizedEmail),
+                    type = "invite",
+                    title = "Group invitation",
+                    body = "$inviterLabel invited you to join a group",
+                    groupId = groupId
+                )
+                onComplete(Result.success(Unit))
+            }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun syncGroupInviteMetadata(
+        groupId: String,
+        ownerEmail: String?,
+        memberCount: Int
+    ) {
+        if (groupId.isBlank() || memberCount < 0) return
+        val updates = mutableMapOf<String, Any>(
+            FIELD_GROUP_MEMBER_COUNT to memberCount
+        )
+        ownerEmail?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let {
+            updates[FIELD_GROUP_OWNER_EMAIL] = it
+        }
+        db.collection(COLLECTION_GROUPS).document(groupId).update(updates)
+    }
+
+    fun getNotifications(
+        uid: String,
+        onComplete: (Result<List<AppNotification>>) -> Unit
+    ) {
+        if (uid.isBlank()) {
+            onComplete(Result.success(emptyList()))
+            return
+        }
+        db.collection(COLLECTION_USERS)
+            .document(uid)
+            .collection(COLLECTION_NOTIFICATIONS)
+            .orderBy(FIELD_NOTIF_CREATED_AT, com.google.firebase.firestore.Query.Direction.DESCENDING)
+            .limit(50)
+            .get()
+            .addOnSuccessListener { snap ->
+                val list = snap.documents.map { doc ->
+                    AppNotification(
+                        id = doc.id,
+                        type = doc.getString(FIELD_NOTIF_TYPE).orEmpty(),
+                        title = doc.getString(FIELD_NOTIF_TITLE).orEmpty(),
+                        body = doc.getString(FIELD_NOTIF_BODY).orEmpty(),
+                        groupId = doc.getString(FIELD_NOTIF_GROUP_ID).orEmpty(),
+                        groupName = doc.getString(FIELD_NOTIF_GROUP_NAME).orEmpty(),
+                        expenseId = doc.getString(FIELD_NOTIF_EXPENSE_ID).orEmpty(),
+                        splitId = doc.getString(FIELD_NOTIF_SPLIT_ID).orEmpty(),
+                        isRead = doc.getBoolean(FIELD_NOTIF_IS_READ) ?: false,
+                        createdAtMillis = doc.getTimestamp(FIELD_NOTIF_CREATED_AT)?.toDate()?.time ?: 0L
+                    )
+                }
+                onComplete(Result.success(list))
+            }
+            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+    }
+
+    fun markNotificationRead(uid: String, notifId: String) {
+        if (uid.isBlank() || notifId.isBlank()) return
+        db.collection(COLLECTION_USERS)
+            .document(uid)
+            .collection(COLLECTION_NOTIFICATIONS)
+            .document(notifId)
+            .update(FIELD_NOTIF_IS_READ, true)
+    }
+
+    fun markAllNotificationsRead(
+        uid: String,
+        notifIds: List<String>,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        if (uid.isBlank() || notifIds.isEmpty()) {
+            onComplete(Result.success(Unit))
+            return
+        }
+        val batch = db.batch()
+        val col = db.collection(COLLECTION_USERS).document(uid).collection(COLLECTION_NOTIFICATIONS)
+        notifIds.take(MAX_BATCH_SIZE).forEach { id ->
+            batch.update(col.document(id), FIELD_NOTIF_IS_READ, true)
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { err -> onComplete(Result.failure(err)) }
+    }
+
+    fun clearAllNotifications(
+        uid: String,
+        notifIds: List<String>,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        if (uid.isBlank() || notifIds.isEmpty()) {
+            onComplete(Result.success(Unit))
+            return
+        }
+        val batch = db.batch()
+        val col = db.collection(COLLECTION_USERS).document(uid).collection(COLLECTION_NOTIFICATIONS)
+        notifIds.take(MAX_BATCH_SIZE).forEach { id ->
+            batch.delete(col.document(id))
+        }
+        batch.commit()
+            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnFailureListener { err -> onComplete(Result.failure(err)) }
+    }
+
+    fun sendInAppNotification(
+        recipientUids: Collection<String>,
+        type: String,
+        title: String,
+        body: String,
+        groupId: String = "",
+        groupName: String = "",
+        expenseId: String = "",
+        splitId: String = ""
+    ) {
+        val actorUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val targets = recipientUids
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != actorUid }
+            .distinct()
+        if (targets.isEmpty()) return
+        val payload = mapOf(
+            FIELD_NOTIF_TYPE to type.take(40),
+            FIELD_NOTIF_TITLE to title.take(120),
+            FIELD_NOTIF_BODY to body.take(300),
+            FIELD_NOTIF_GROUP_ID to groupId.take(128),
+            FIELD_NOTIF_GROUP_NAME to groupName.take(120),
+            FIELD_NOTIF_EXPENSE_ID to expenseId.take(128),
+            FIELD_NOTIF_SPLIT_ID to splitId.take(128),
+            FIELD_NOTIF_CREATED_BY_UID to actorUid,
+            FIELD_NOTIF_IS_READ to false,
+            FIELD_NOTIF_CREATED_AT to FieldValue.serverTimestamp()
+        )
+        targets.forEach { uid ->
+            db.collection(COLLECTION_USERS)
+                .document(uid)
+                .collection(COLLECTION_NOTIFICATIONS)
+                .document()
+                .set(payload)
+        }
+        PushNotificationManager.sendBackgroundPush(
+            context = appContext,
+            recipientUids = targets,
+            type = type,
+            title = title,
+            body = body,
+            groupId = groupId,
+            groupName = groupName,
+            expenseId = expenseId,
+            splitId = splitId
+        )
+    }
 
     data class SplitContribution(
         val memberId: String,
@@ -1040,7 +1324,18 @@ class FirestoreExpenseRepository(context: Context) {
             payload[FIELD_EXPENSE_IS_SETTLEMENT] = true
         }
         expenseRef.set(payload)
-            .addOnSuccessListener { onComplete(Result.success(expenseRef.id)) }
+            .addOnSuccessListener {
+                notifyGroupMembersExpenseEvent(
+                    groupId = groupId,
+                    action = "added",
+                    isSettlement = isSettlement,
+                    category = category,
+                    amount = amount,
+                    expenseId = expenseRef.id,
+                    splitId = ""
+                )
+                onComplete(Result.success(expenseRef.id))
+            }
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
 
@@ -1099,18 +1394,127 @@ class FirestoreExpenseRepository(context: Context) {
             .collection(COLLECTION_EXPENSES)
             .document(expense.id)
             .update(updateData)
-            .addOnSuccessListener { onComplete(Result.success(Unit)) }
+            .addOnSuccessListener {
+                notifyGroupMembersExpenseEvent(
+                    groupId = expense.groupId,
+                    action = "edited",
+                    isSettlement = expense.isSettlement,
+                    category = expense.category,
+                    amount = expense.amount,
+                    expenseId = expense.id,
+                    splitId = expense.splitId.orEmpty()
+                )
+                onComplete(Result.success(Unit))
+            }
             .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
 
+    private fun notifyGroupMembersExpenseEvent(
+        groupId: String,
+        action: String,
+        isSettlement: Boolean,
+        category: String,
+        amount: Double,
+        expenseId: String,
+        splitId: String
+    ) {
+        val actor = currentActor()
+        val actorUid = actor.uid ?: return
+        val actorName = actor.name?.takeIf { it.isNotBlank() } ?: "Someone"
+        val groupRef = db.collection(COLLECTION_GROUPS).document(groupId)
+        val groupTask = groupRef.get()
+        val membersTask = groupRef.collection(COLLECTION_MEMBERS).get()
+        Tasks.whenAllComplete(groupTask, membersTask).addOnSuccessListener {
+            val groupDoc = groupTask.takeIf { it.isSuccessful }?.result ?: return@addOnSuccessListener
+            if (groupDoc.getBoolean(FIELD_GROUP_IS_PERSONAL) == true) return@addOnSuccessListener
+            val groupName = groupDoc.getString(FIELD_GROUP_NAME).orEmpty().ifBlank { "Group" }
+            val ownerUid = groupDoc.getString(FIELD_GROUP_OWNER_UID).orEmpty()
+
+            val acceptedEmails = (groupDoc.get(FIELD_GROUP_MEMBER_EMAILS) as? List<*>)
+                ?.filterIsInstance<String>()
+                ?.map { it.trim().lowercase(Locale.ROOT) }
+                ?.toSet()
+                .orEmpty()
+            val pendingEmails = (groupDoc.get(FIELD_GROUP_PENDING_INVITE_EMAILS) as? List<*>)
+                ?.filterIsInstance<String>()
+                ?.map { it.trim().lowercase(Locale.ROOT) }
+                ?.toSet()
+                .orEmpty()
+            val declinedEmails = (groupDoc.get(FIELD_GROUP_DECLINED_INVITE_EMAILS) as? List<*>)
+                ?.filterIsInstance<String>()
+                ?.map { it.trim().lowercase(Locale.ROOT) }
+                ?.toSet()
+                .orEmpty()
+
+            val acceptedMemberUids = membersTask.takeIf { it.isSuccessful }?.result?.documents
+                ?.mapNotNull { doc ->
+                    val uid = doc.getString(FIELD_MEMBER_USER_UID)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val email = doc.getString(FIELD_MEMBER_EMAIL)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    val isOwner = uid == ownerUid
+                    val isAccepted = isOwner || (
+                        email.isNotBlank() &&
+                            email in acceptedEmails &&
+                            email !in pendingEmails &&
+                            email !in declinedEmails
+                        )
+                    if (isAccepted) uid else null
+                }
+                .orEmpty()
+            val recipients = (acceptedMemberUids + ownerUid).filter { it.isNotBlank() && it != actorUid }.distinct()
+            if (recipients.isEmpty()) return@addOnSuccessListener
+            val amtText = String.format(Locale.getDefault(), if (amount % 1.0 == 0.0) "%,.0f" else "%,.2f", amount)
+            val title = when (action) {
+                "added" -> if (isSettlement) "New settlement · $groupName" else "New expense · $groupName"
+                "deleted" -> if (isSettlement) "Settlement deleted · $groupName" else "Expense deleted · $groupName"
+                else -> if (isSettlement) "Settlement edited · $groupName" else "Expense edited · $groupName"
+            }
+            val body = when (action) {
+                "added" -> if (isSettlement) "$actorName recorded a settlement of ₹$amtText" else "$actorName added $category · ₹$amtText"
+                "deleted" -> if (isSettlement) "$actorName deleted a settlement · ₹$amtText" else "$actorName deleted $category · ₹$amtText"
+                else -> if (isSettlement) "$actorName edited a settlement · ₹$amtText" else "$actorName edited $category · ₹$amtText"
+            }
+            val targetExpenseId = if (action == "deleted") "" else expenseId
+            val targetSplitId = if (action == "deleted") "" else splitId
+            sendInAppNotification(
+                recipientUids = recipients,
+                type = "expense",
+                title = title,
+                body = body,
+                groupId = groupId,
+                groupName = groupName,
+                expenseId = targetExpenseId,
+                splitId = targetSplitId
+            )
+        }
+    }
+
     fun deleteExpense(groupId: String, expenseId: String, onComplete: (Result<Unit>) -> Unit) {
-        db.collection(COLLECTION_GROUPS)
+        val docRef = db.collection(COLLECTION_GROUPS)
             .document(groupId)
             .collection(COLLECTION_EXPENSES)
             .document(expenseId)
-            .delete()
-            .addOnSuccessListener { onComplete(Result.success(Unit)) }
-            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+        docRef.get().addOnCompleteListener { snapTask ->
+            val snap = snapTask.takeIf { it.isSuccessful }?.result
+            val isSettlement = snap?.getBoolean(FIELD_EXPENSE_IS_SETTLEMENT) == true
+            val category = snap?.getString(FIELD_EXPENSE_CATEGORY).orEmpty().ifBlank { "Expense" }
+            val amount = snap?.getDouble(FIELD_EXPENSE_AMOUNT) ?: 0.0
+            docRef.delete()
+                .addOnSuccessListener {
+                    if (snap != null && snap.exists()) {
+                        notifyGroupMembersExpenseEvent(
+                            groupId = groupId,
+                            action = "deleted",
+                            isSettlement = isSettlement,
+                            category = category,
+                            amount = amount,
+                            expenseId = "",
+                            splitId = ""
+                        )
+                    }
+                    onComplete(Result.success(Unit))
+                }
+                .addOnFailureListener { error -> onComplete(Result.failure(error)) }
+        }
     }
 
     fun deleteSplitExpenses(
@@ -1121,13 +1525,35 @@ class FirestoreExpenseRepository(context: Context) {
         val expensesRef = db.collection(COLLECTION_GROUPS)
             .document(groupId)
             .collection(COLLECTION_EXPENSES)
-        val batch = db.batch()
-        expenseIds.take(MAX_BATCH_SIZE).forEach { id ->
-            batch.delete(expensesRef.document(id))
+        val trimmedIds = expenseIds.take(MAX_BATCH_SIZE)
+        val readTasks = trimmedIds.map { id -> expensesRef.document(id).get() }
+        Tasks.whenAllComplete(readTasks).addOnCompleteListener {
+            val docs = readTasks.mapNotNull { t -> t.takeIf { it.isSuccessful }?.result?.takeIf { d -> d.exists() } }
+            val totalAmount = docs.sumOf { it.getDouble(FIELD_EXPENSE_AMOUNT) ?: 0.0 }
+            val first = docs.firstOrNull()
+            val isSettlement = first?.getBoolean(FIELD_EXPENSE_IS_SETTLEMENT) == true
+            val category = first?.getString(FIELD_EXPENSE_CATEGORY).orEmpty().ifBlank { "Expense" }
+            val batch = db.batch()
+            trimmedIds.forEach { id ->
+                batch.delete(expensesRef.document(id))
+            }
+            batch.commit()
+                .addOnSuccessListener {
+                    if (first != null) {
+                        notifyGroupMembersExpenseEvent(
+                            groupId = groupId,
+                            action = "deleted",
+                            isSettlement = isSettlement,
+                            category = category,
+                            amount = totalAmount,
+                            expenseId = "",
+                            splitId = ""
+                        )
+                    }
+                    onComplete(Result.success(Unit))
+                }
+                .addOnFailureListener { error -> onComplete(Result.failure(error)) }
         }
-        batch.commit()
-            .addOnSuccessListener { onComplete(Result.success(Unit)) }
-            .addOnFailureListener { error -> onComplete(Result.failure(error)) }
     }
 
     fun updateEditHistory(
@@ -1341,6 +1767,8 @@ class FirestoreExpenseRepository(context: Context) {
         lastExpenseDate: String? = null
     ): ExpenseGroup {
         val rawEmails = get(FIELD_GROUP_MEMBER_EMAILS) as? List<*>
+        val rawPendingInvites = get(FIELD_GROUP_PENDING_INVITE_EMAILS) as? List<*>
+        val rawDeclinedInvites = get(FIELD_GROUP_DECLINED_INVITE_EMAILS) as? List<*>
         val rawViewerEmails = get(FIELD_GROUP_ACTIVITY_VIEWER_EMAILS) as? List<*>
         return ExpenseGroup(
             id = id,
@@ -1350,7 +1778,19 @@ class FirestoreExpenseRepository(context: Context) {
             isPersonal = getBoolean(FIELD_GROUP_IS_PERSONAL) ?: false,
             isMultiFamily = getBoolean(FIELD_GROUP_IS_MULTI_FAMILY) ?: false,
             ownerUid = getString(FIELD_GROUP_OWNER_UID).orEmpty(),
+            ownerEmail = getString(FIELD_GROUP_OWNER_EMAIL)?.trim()?.takeIf { it.isNotBlank() },
+            memberCount = getLong(FIELD_GROUP_MEMBER_COUNT)?.toInt() ?: 0,
             memberEmails = rawEmails?.filterIsInstance<String>().orEmpty(),
+            pendingInviteEmails = rawPendingInvites?.filterIsInstance<String>()
+                ?.map { it.trim().lowercase(Locale.ROOT) }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                .orEmpty(),
+            declinedInviteEmails = rawDeclinedInvites?.filterIsInstance<String>()
+                ?.map { it.trim().lowercase(Locale.ROOT) }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                .orEmpty(),
             activityViewerEmails = rawViewerEmails?.filterIsInstance<String>()
                 ?.map { it.trim().lowercase(Locale.ROOT) }
                 ?.filter { it.isNotBlank() }
@@ -1387,6 +1827,17 @@ class FirestoreExpenseRepository(context: Context) {
 
     private companion object {
         const val COLLECTION_USERS = "users"
+        const val COLLECTION_NOTIFICATIONS = "notifications"
+        const val FIELD_NOTIF_TYPE = "type"
+        const val FIELD_NOTIF_TITLE = "title"
+        const val FIELD_NOTIF_BODY = "body"
+        const val FIELD_NOTIF_GROUP_ID = "groupId"
+        const val FIELD_NOTIF_GROUP_NAME = "groupName"
+        const val FIELD_NOTIF_EXPENSE_ID = "expenseId"
+        const val FIELD_NOTIF_SPLIT_ID = "splitId"
+        const val FIELD_NOTIF_CREATED_BY_UID = "createdByUid"
+        const val FIELD_NOTIF_IS_READ = "isRead"
+        const val FIELD_NOTIF_CREATED_AT = "createdAt"
         const val COLLECTION_GROUPS = "groups"
         const val COLLECTION_FAMILIES = "families"
         const val COLLECTION_MEMBERS = "members"
@@ -1397,10 +1848,14 @@ class FirestoreExpenseRepository(context: Context) {
 
         const val FIELD_GROUP_NAME = "name"
         const val FIELD_GROUP_OWNER_UID = "ownerUid"
+        const val FIELD_GROUP_OWNER_EMAIL = "ownerEmail"
+        const val FIELD_GROUP_MEMBER_COUNT = "memberCount"
         const val FIELD_GROUP_IS_PERSONAL = "isPersonal"
         const val FIELD_GROUP_IS_MULTI_FAMILY = "isMultiFamily"
         const val FIELD_GROUP_CREATED_AT = "createdAt"
         const val FIELD_GROUP_MEMBER_EMAILS = "memberEmails"
+        const val FIELD_GROUP_PENDING_INVITE_EMAILS = "pendingInviteEmails"
+        const val FIELD_GROUP_DECLINED_INVITE_EMAILS = "declinedInviteEmails"
         const val FIELD_GROUP_ACTIVITY_VIEWER_EMAILS = "activityViewerEmails"
 
         const val FIELD_FAMILY_NAME = "name"

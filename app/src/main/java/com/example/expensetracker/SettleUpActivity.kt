@@ -856,54 +856,122 @@ class SettleUpActivity : AppCompatActivity() {
 
         val isFromFixed = !fromMemberId.isNullOrBlank()
         val isToFixed = !toMemberId.isNullOrBlank()
-        var refreshFromTiles: () -> Unit = {}
-        var refreshToTiles: (() -> Unit)? = null
 
-        val (fromCard, fromRefresher) = buildParticipantCard(
-            title = "PAID BY",
-            subtitle = if (isFromFixed) "Fixed to the member who owes" else "Tap the member who paid",
-            options = fromOptions,
-            isFixed = isFromFixed,
-            getSelectedId = { selectedFromId },
-            onSelect = { id ->
-                val prevFrom = selectedFromId
-                selectedFromId = id
-                if (id == selectedToId && !isToFixed) {
-                    selectedToId = if (prevFrom != null && toOptions.any { it.id == prevFrom && it.id != id }) {
-                        prevFrom
-                    } else {
-                        toOptions.firstOrNull { it.id != id }?.id
-                    }
-                    refreshToTiles?.invoke()
-                }
-                refreshHeroFlow()
-            }
-        )
-        refreshFromTiles = fromRefresher
-        content.addView(fromCard, margins(bottom = 12))
+        if (isFromFixed && isToFixed && fromOptions.size == 1 && toOptions.size == 1) {
+            val fromOpt = fromOptions.first()
+            val toOpt = toOptions.first()
+            val strokePx = (1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
 
-        val (toCard, toRefresher) = buildParticipantCard(
-            title = "RECEIVED BY",
-            subtitle = if (isToFixed) "Fixed to the member being paid" else "Tap the member who received it",
-            options = toOptions,
-            isFixed = isToFixed,
-            getSelectedId = { selectedToId },
-            onSelect = { id ->
-                val prevTo = selectedToId
-                selectedToId = id
-                if (id == selectedFromId && !isFromFixed) {
-                    selectedFromId = if (prevTo != null && fromOptions.any { it.id == prevTo && it.id != id }) {
-                        prevTo
-                    } else {
-                        fromOptions.firstOrNull { it.id != id }?.id
-                    }
-                    refreshFromTiles()
+            fun compactFixedTile(role: String, opt: TargetOption): LinearLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(greenBg)
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(strokePx, accent)
                 }
-                refreshHeroFlow()
+                addView(
+                    label(role, 9.5f, muted, true).apply {
+                        letterSpacing = 0.06f
+                        gravity = Gravity.CENTER
+                    }
+                )
+                addView(
+                    label(opt.label, 14f, accent, true).apply {
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(3), 0, 0)
+                    }
+                )
+                if (!opt.subtitle.isNullOrBlank()) {
+                    addView(
+                        label(opt.subtitle.removePrefix("Member of "), 10f, muted, false).apply {
+                            gravity = Gravity.CENTER
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                }
             }
-        )
-        refreshToTiles = toRefresher
-        content.addView(toCard, margins(bottom = 18))
+
+            val pairCard = card()
+            pairCard.addView(
+                label("PARTICIPANTS", 10.5f, muted, true).apply { letterSpacing = 0.08f },
+                margins(bottom = 10)
+            )
+
+            val pairRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(
+                    compactFixedTile("PAID BY", fromOpt),
+                    LinearLayout.LayoutParams(0, dp(64), 1f)
+                )
+                addView(
+                    label("→", 18f, muted, true).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(dp(10), 0, dp(10), 0)
+                    }
+                )
+                addView(
+                    compactFixedTile("RECEIVED BY", toOpt),
+                    LinearLayout.LayoutParams(0, dp(64), 1f)
+                )
+            }
+            pairCard.addView(pairRow)
+            content.addView(pairCard, margins(bottom = 18))
+        } else {
+            var refreshFromTiles: () -> Unit = {}
+            var refreshToTiles: (() -> Unit)? = null
+
+            val (fromCard, fromRefresher) = buildParticipantCard(
+                title = "PAID BY",
+                subtitle = if (isFromFixed) "Fixed to the member who owes" else "Tap the member who paid",
+                options = fromOptions,
+                isFixed = isFromFixed,
+                getSelectedId = { selectedFromId },
+                onSelect = { id ->
+                    val prevFrom = selectedFromId
+                    selectedFromId = id
+                    if (id == selectedToId && !isToFixed) {
+                        selectedToId = if (prevFrom != null && toOptions.any { it.id == prevFrom && it.id != id }) {
+                            prevFrom
+                        } else {
+                            toOptions.firstOrNull { it.id != id }?.id
+                        }
+                        refreshToTiles?.invoke()
+                    }
+                    refreshHeroFlow()
+                }
+            )
+            refreshFromTiles = fromRefresher
+            content.addView(fromCard, margins(bottom = 12))
+
+            val (toCard, toRefresher) = buildParticipantCard(
+                title = "RECEIVED BY",
+                subtitle = if (isToFixed) "Fixed to the member being paid" else "Tap the member who received it",
+                options = toOptions,
+                isFixed = isToFixed,
+                getSelectedId = { selectedToId },
+                onSelect = { id ->
+                    val prevTo = selectedToId
+                    selectedToId = id
+                    if (id == selectedFromId && !isFromFixed) {
+                        selectedFromId = if (prevTo != null && fromOptions.any { it.id == prevTo && it.id != id }) {
+                            prevTo
+                        } else {
+                            fromOptions.firstOrNull { it.id != id }?.id
+                        }
+                        refreshFromTiles()
+                    }
+                    refreshHeroFlow()
+                }
+            )
+            refreshToTiles = toRefresher
+            content.addView(toCard, margins(bottom = 18))
+        }
 
         saveButton = Button(this).apply {
             text = "Record settlement"

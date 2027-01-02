@@ -325,7 +325,7 @@ internal object ExpenseDateFilter {
         }
 
         startRow.setOnClickListener {
-            DatePickerDialog(
+            val dialog = DatePickerDialog(
                 activity,
                 { _, y, m, d ->
                     startCal.set(y, m, d)
@@ -338,11 +338,13 @@ internal object ExpenseDateFilter {
                 startCal.get(Calendar.DAY_OF_MONTH)
             ).apply {
                 datePicker.maxDate = today.timeInMillis
-            }.show()
+            }
+            dialog.show()
+            ExpenseDateTime.stylePickerDialogButtons(dialog)
         }
 
         endRow.setOnClickListener {
-            DatePickerDialog(
+            val dialog = DatePickerDialog(
                 activity,
                 { _, y, m, d ->
                     endCal.set(y, m, d)
@@ -355,7 +357,9 @@ internal object ExpenseDateFilter {
                 endCal.get(Calendar.DAY_OF_MONTH)
             ).apply {
                 datePicker.maxDate = today.timeInMillis
-            }.show()
+            }
+            dialog.show()
+            ExpenseDateTime.stylePickerDialogButtons(dialog)
         }
 
         fun lbl(t: String) = TextView(activity).apply {
